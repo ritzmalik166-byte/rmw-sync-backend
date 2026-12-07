@@ -1,5 +1,5 @@
-CREATE DATABASE IF NOT EXISTS rmw_sync;
-USE rmw_sync;
+CREATE DATABASE IF NOT EXISTS rmw_sync_db;
+USE rmw_sync_db;
 
 -- =========================
 -- USERS

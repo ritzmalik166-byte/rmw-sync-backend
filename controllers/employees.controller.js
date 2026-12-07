@@ -226,7 +226,7 @@ export const updateImageAndNameOfEmployeeController = async (req, res) => {
     // Check Org Exists
     const [org] = await db
       .promise()
-      .query("SELECT * FROM organizations WHERE id = ?", [org_id]);
+      .query("SELECT * FROM apt_organizations WHERE id = ?", [org_id]);
     if (org.length === 0) {
       return res.status(404).json({ message: "Organization not found" });
     }
@@ -234,7 +234,7 @@ export const updateImageAndNameOfEmployeeController = async (req, res) => {
     // Check Is User Valid Member of Org
     const [member] = await db
       .promise()
-      .query("SELECT * FROM org_members WHERE user_id = ? AND org_id = ?", [
+      .query("SELECT * FROM apt_org_members WHERE user_id = ? AND org_id = ?", [
         user.user_id,
         org_id,
       ]);
@@ -242,39 +242,35 @@ export const updateImageAndNameOfEmployeeController = async (req, res) => {
       return res.status(403).json({ message: "Forbidden" });
     }
 
-    let field_name = [];
-    let field_value = [];
-    if (new_img) {
-      field_name.push("user_image");
-      field_value.push(new_img);
-    }
-    if (new_name) {
-      field_name.push("user_name");
-      field_value.push(new_name);
-    }
+    const updates = {};
+    if (new_img) updates.user_image = new_img;
+    if (new_name) updates.user_name = String(new_name).trim();
 
-    if (field_name.length === 0) {
+    if (Object.keys(updates).length === 0) {
       return res.status(400).json({ message: "No fields to update" });
     }
 
     // Update Image and Name of Employee
     const [updatedEmployee] = await db
       .promise()
-      .query("UPDATE apt_users SET ? WHERE id = ?", [
-        field_name,
-        field_value,
-        user.user_id,
-      ]);
-    if (updatedEmployee.length === 0) {
+      .query("UPDATE apt_users SET ? WHERE id = ?", [updates, user.user_id]);
+    if (updatedEmployee.affectedRows === 0) {
       return res.status(404).json({ message: "Employee not found" });
     }
+
+    const [employeeRows] = await db
+      .promise()
+      .query(
+        "SELECT id, user_name, user_email, user_phone, user_image FROM apt_users WHERE id = ?",
+        [user.user_id],
+      );
 
     // Return The Response
     return res
       .status(200)
       .json({
         message: "Image and name updated successfully",
-        employee: updatedEmployee[0],
+        employee: employeeRows[0],
       });
   } catch (error) {
     console.error(error);

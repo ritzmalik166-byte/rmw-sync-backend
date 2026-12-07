@@ -679,7 +679,7 @@ export const updateLeaveQueryStatusController = async (req, res) => {
       const [update_leave_query_status] = await connection.query(
         `
         UPDATE leave_quiry
-        SET status = 'rejected', rejected_by = ?
+        SET status = 'rejected', approved_by = ?
         WHERE id = ? AND org_id = ?
         `,
         [action_user_id, query_id, org_id],

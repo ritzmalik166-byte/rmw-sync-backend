@@ -139,6 +139,7 @@ router.get(
 router.get(
   "/get-all-leaves",
   user_validation_middleware,
+  req_sender_auth,
   employee_feature_checker(
     "employee-management",
     "employee-leave-management",

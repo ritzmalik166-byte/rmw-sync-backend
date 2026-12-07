@@ -1762,10 +1762,11 @@ export const delete_employee_exit_process = async (req, res) => {
 
     const [actionUser] = await connection.query(
       `
-          SELECT id, user_name
-          FROM apt_org_members
-          WHERE org_id = ?
-          AND user_id = ?
+          SELECT m.id, u.user_name
+          FROM apt_org_members m
+          INNER JOIN apt_users u ON u.id = m.user_id
+          WHERE m.org_id = ?
+          AND m.user_id = ?
         `,
       [org_id, action_performed_by_id],
     );
@@ -4412,10 +4413,12 @@ export const get_all_assets_for_handover_notifications = async (req, res) => {
       });
     }
     const query = `
-      SELECT ea.*
+      SELECT DISTINCT ea.*
       FROM employee_assets ea
+      INNER JOIN handover_query hq
+        ON hq.asset_id = ea.id
       INNER JOIN employee_exit_process eep
-        ON ea.employee_exit_process_id = eep.id
+        ON hq.employee_exit_process_id = eep.id
       WHERE ea.org_id = ?
         AND ea.returned_to_id = ?
     `;

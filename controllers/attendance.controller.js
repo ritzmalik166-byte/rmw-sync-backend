@@ -2478,7 +2478,7 @@ export const leaveQueryController = async (req, res) => {
     }
 
     const [member] = await connection.query(
-      "SELECT user_id FROM apt_org_members WHERE user_id = ? AND org_id = ?",
+      "SELECT user_id F ROM apt_org_members WHERE user_id = ? AND org_id = ?",
       [user_id, org_id],
     );
     if (member.length === 0) {

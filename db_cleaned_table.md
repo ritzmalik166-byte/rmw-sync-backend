@@ -1,5 +1,8 @@
-CREATE DATABASE IF NOT EXISTS rmw_sync;
-USE rmw_sync;
+-- NOTE: this file is a working history and is not runnable as-is (duplicate tables, invalid ALTERs).
+-- Use db/rmw_sync_db_schema.sql for a fresh install, then: node scripts/seed_initial_users.mjs
+
+CREATE DATABASE IF NOT EXISTS rmw_sync_db;
+USE rmw_sync_db;
 
 -- ============================================================================
 -- LEVEL 1: BASE TABLES (No Foreign Key Dependencies)

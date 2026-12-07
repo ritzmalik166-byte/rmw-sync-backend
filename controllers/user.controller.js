@@ -348,6 +348,23 @@ export const user_login_controller = async (req, res) => {
       return res.status(401).json({ message: "Invalid credentials" });
     }
 
+    // Platform super admin :: not tied to any organization role
+    if (Number(user.is_super_admin) === 1) {
+      const super_admin_token = jwt.sign(
+        {
+          user_id: user.id,
+          user_email: user.user_email,
+          user_role_id: null,
+          user_role_name: "super_admin",
+        },
+        process.env.JWT_SECRET,
+        { expiresIn: "30d" },
+      );
+      return res
+        .status(200)
+        .json({ message: "Login successful", token: super_admin_token });
+    }
+
     // Fetch User Role ID
     const fetch_user_role_query =
       "SELECT * FROM apt_user_roles WHERE user_id = ?";
@@ -536,13 +553,14 @@ LEFT JOIN (
     ia.user_id,
     ia.org_id,
 
-    JSON_ARRAYAGG(
+    -- GROUP_CONCAT (not JSON_ARRAYAGG) so it also runs on MariaDB < 10.5
+    CONCAT('[', GROUP_CONCAT(
       JSON_OBJECT(
         'ip_id', ia.ip_id,
         'ip_address', ia.ip_address,
         'ip_label', ia.ip_label
-      )
-    ) AS assigned_ips
+      ) SEPARATOR ','
+    ), ']') AS assigned_ips
 
   FROM ip_address_assignments ia
 
@@ -569,6 +587,16 @@ AND apt_users.id <> ?
     const [result] = await db
       .promise()
       .query(query, [organization_id, organization_owner_id, action_user_id]);
+
+    for (const row of result) {
+      if (typeof row.assigned_ips === "string") {
+        try {
+          row.assigned_ips = JSON.parse(row.assigned_ips);
+        } catch {
+          row.assigned_ips = [];
+        }
+      }
+    }
 
     return res.status(200).json({
       message: "Users fetched successfully",
@@ -1008,7 +1036,7 @@ export const update_user_name_email_phone_password_controller1 = async (
 
           // Check If User Is Valid
           const user_check =
-            "SELECT * from apt_users where id = ? and orgID = ?";
+            "SELECT u.* FROM apt_users u INNER JOIN apt_org_members m ON m.user_id = u.id WHERE u.id = ? AND m.org_id = ?";
           db.query(user_check, [user_id, organization_id], (err, result) => {
             if (err) {
               console.error("Error checking user exists: ", err);
@@ -1445,7 +1473,7 @@ export const delete_users_controller = async (req, res) => {
         });
       }
       // HR Validation Check :: If HR Is Valid Then Only Delete The Users
-      const hr_check = "SELECT * from apt_users where id = ? and orgID = ?";
+      const hr_check = "SELECT u.* FROM apt_users u INNER JOIN apt_org_members m ON m.user_id = u.id WHERE u.id = ? AND m.org_id = ?";
       db.query(hr_check, [hr_id, normalizedOrganizationId], (err, result) => {
         if (err) {
           console.error("Error checking hr exists: ", err);
@@ -1525,7 +1553,7 @@ FROM apt_users u
 JOIN apt_user_roles ur ON ur.user_id = u.id
 JOIN apt_roles r ON r.id = ur.role_id
 WHERE u.id IN (?) 
-AND u.orgID = ?
+AND ur.org_id = ?
 AND r.role_name NOT IN ('admin', 'hr')`;
               db.query(
                 delete_users_query,

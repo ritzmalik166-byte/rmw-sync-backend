@@ -15,6 +15,32 @@ export const get_user_controller = async (req, res) => {
       });
     }
 
+    if (user_role_name === "super_admin") {
+      const [superRows] = await db.promise().query(
+        `
+          SELECT id, user_name, user_email, user_phone, user_image, created_at
+          FROM apt_users
+          WHERE id = ? AND user_email = ? AND is_super_admin = 1
+        `,
+        [user_id, user_email],
+      );
+
+      if (!superRows.length) {
+        return res.status(401).json({
+          error: "Unauthorized",
+          message: "Unauthorized",
+          success: false,
+        });
+      }
+
+      return res.status(200).json({
+        super_admin_details: superRows[0],
+        success: true,
+        role: "super_admin",
+        message: "Super Admin Details Fetched Successfully",
+      });
+    }
+
     if (user_role_name === "admin") {
       // Admin details + all owned organizations (same business logic, optimized via JOIN)
       const [adminRows] = await db.promise().query(

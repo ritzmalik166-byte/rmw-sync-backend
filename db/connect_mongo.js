@@ -4,10 +4,10 @@ import dns from "dns";
 
 dotenv.config();
 
-dns.setServers([
-  "8.8.8.8",
-  "8.8.4.4"
-]);
+// Public DNS is only needed to resolve Atlas SRV records (mongodb+srv://).
+if (String(process.env.MONGO_URI || "").startsWith("mongodb+srv://")) {
+  dns.setServers(["8.8.8.8", "8.8.4.4"]);
+}
 
 async function connectMongo() {
   try {

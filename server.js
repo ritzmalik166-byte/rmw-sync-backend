@@ -10,6 +10,8 @@ import organizationSettingsRoutes from "./routes/organization.settings.routes.js
 import employeesRoutes from "./routes/employees.routes.js";
 import organizationFeaturesRoutes from "./routes/organization.features.routes.js";
 import superAdminRoutes from "./routes/super-admin.routes.js";
+import user_validation_middleware from "./middlewares/user_validation_middleware.js";
+import super_admin_only from "./middlewares/super_admin_only.js";
 import attendanceHistoryRoutes from "./routes/attendance.history.routes.js";
 import employeeDocumentsRoutes from "./routes/employee.documents.routes.js";
 import employeeAssetsRoutes from "./routes/employee.assets.routes.js";
@@ -115,7 +117,7 @@ app.use("/api/employees", employeesRoutes);
 app.use("/api/attendance-history", attendanceHistoryRoutes);
 
 // Super Admin Handled Routes ::
-app.use("/api/super-admin", superAdminRoutes);
+app.use("/api/super-admin", user_validation_middleware, super_admin_only, superAdminRoutes);
 
 // Cloud Routes ::
 app.use("/api/employee-documents", employeeDocumentsRoutes);
@@ -145,7 +147,7 @@ app.use("/api/employee-leave-management", employeeLeaveManagementRoutes);
 app.use("/api/employee-salary", employeeSalaryRoutes);
 
 // Sub Feature Routes
-app.use("/api/sub-features", subFeatureRoutes);
+app.use("/api/sub-features", user_validation_middleware, super_admin_only, subFeatureRoutes);
 
 // Employees Tasks Routes ::
 app.use("/api/task-management", taskManagemenRoutes);
@@ -174,7 +176,8 @@ app.use("/api/regularization", regularizationRoutes);
 // Comp Off Management Routes ::
 app.use("/api/comp-off-management", compOffManagementRoutes);
 
-socket_server.listen(3000, async () => {
+const PORT = Number(process.env.PORT) || 3002;
+socket_server.listen(PORT, async () => {
   try {
     await ensureLeaveQuirySchema();
     await connectMongo();
@@ -195,5 +198,5 @@ socket_server.listen(3000, async () => {
   } catch (err) {
     console.error("[startup] schema/migration failed:", err.message);
   }
-  console.log("Server is running on port 3000");
+  console.log(`Server is running on port ${PORT}`);
 });

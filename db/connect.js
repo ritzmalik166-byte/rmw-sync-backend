@@ -3,6 +3,15 @@ import dotenv from "dotenv";
 
 dotenv.config();
 
+function resolveSsl(host) {
+  const raw = String(process.env.DB_SSL ?? "").trim().toLowerCase();
+  const isLocal = ["localhost", "127.0.0.1", "::1", ""].includes(
+    String(host || "").trim().toLowerCase(),
+  );
+  const enabled = raw === "" ? !isLocal : ["1", "true", "yes"].includes(raw);
+  return enabled ? { rejectUnauthorized: false } : undefined;
+}
+
 function buildConnectionConfig() {
   const rawHost = process.env.DB_HOST ?? "";
 
@@ -34,9 +43,7 @@ function buildConnectionConfig() {
       database:
         process.env.DB_NAME || dbFromPath,
 
-      ssl: {
-        rejectUnauthorized: false,
-      },
+      ssl: resolveSsl(u.hostname),
     };
   }
 
@@ -47,9 +54,7 @@ function buildConnectionConfig() {
     password: process.env.DB_PASSWORD || "",
     database: process.env.DB_NAME,
 
-    ssl: {
-      rejectUnauthorized: false,
-    },
+    ssl: resolveSsl(rawHost),
   };
 }
 

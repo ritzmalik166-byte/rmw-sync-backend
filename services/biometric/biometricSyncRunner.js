@@ -291,9 +291,10 @@ export async function runBiometricSync(orgIdOverride = null) {
 
     await mysqlConnection.query(
       `INSERT INTO biometric_sync_logs
-       (started_at, finished_at, status, tables_synced, records_imported, records_processed, error_message)
-       VALUES (?, NOW(), ?, ?, ?, ?, ?)`,
+       (org_id, started_at, finished_at, status, tables_synced, records_imported, records_skipped, error_message)
+       VALUES (?, ?, NOW(), ?, ?, ?, ?, ?)`,
       [
+        orgId,
         formatMysqlDateTime(startedAt),
         status,
         JSON.stringify(tableResults),
@@ -324,9 +325,9 @@ export async function runBiometricSync(orgIdOverride = null) {
       try {
         await mysqlConnection.query(
           `INSERT INTO biometric_sync_logs
-           (started_at, finished_at, status, records_imported, records_processed, error_message)
-           VALUES (?, NOW(), 'failed', 0, 0, ?)`,
-          [formatMysqlDateTime(startedAt), err.message],
+           (org_id, started_at, finished_at, status, records_imported, records_skipped, error_message)
+           VALUES (?, ?, NOW(), 'failed', 0, 0, ?)`,
+          [orgId, formatMysqlDateTime(startedAt), err.message],
         );
       } catch {
         /* ignore log failure */
