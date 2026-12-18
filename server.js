@@ -47,6 +47,7 @@ import syncEslRoutes from "./routes/sync/sync.attendance.routes.js";
 import employeeLeaveManagementRoutes from "./routes/employee.leave.management.routes.js";
 import regularizationRoutes from "./routes/regularization/regularization.routes.js";
 import compOffManagementRoutes from "./routes/comp-off-management/comp-off-management.routes.js";
+import employeePortalRoutes from "./routes/employee.portal.routes.js";
 import "./jobs/auto_backup.agent.js";
 dotenv.config();
 
@@ -176,12 +177,25 @@ app.use("/api/regularization", regularizationRoutes);
 // Comp Off Management Routes ::
 app.use("/api/comp-off-management", compOffManagementRoutes);
 
+// Employee self-service portal (dashboard + attendance pages)
+app.use("/api/employee-portal", employeePortalRoutes);
+
 const PORT = Number(process.env.PORT) || 3002;
 socket_server.listen(PORT, async () => {
+  // Each step is isolated so a DB being down at boot (e.g. XAMPP MySQL not started yet)
+  // does not prevent the biometric poller from starting; the poller retries with backoff.
+  for (const [name, step] of [
+    ["leave schema", ensureLeaveQuirySchema],
+    ["mongo", connectMongo],
+    ["biometric schema", ensureBiometricSchema],
+  ]) {
+    try {
+      await step();
+    } catch (err) {
+      console.error(`[startup] ${name} failed:`, err.message);
+    }
+  }
   try {
-    await ensureLeaveQuirySchema();
-    await connectMongo();
-    await ensureBiometricSchema();
     const syncDecision = getInAppBiometricSyncDecision();
     if (syncDecision.allowed) {
       if (syncDecision.mode === "direct" && !isCloudDeployment()) {
