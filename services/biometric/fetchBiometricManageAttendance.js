@@ -45,15 +45,21 @@ function computeWorkingMinutes(checkIn, checkOut) {
   return Math.max(0, Math.round(outMin - inMin));
 }
 
+/** Company rule (see client lib/attendanceRules): check-in on or after 9:45 AM is late. */
+const DEFAULT_LATE_FROM = process.env.BIOMETRIC_DEFAULT_LATE_FROM || "09:45:00";
+
 function deriveAttendanceStatus(checkIn, lateAfter) {
   if (!checkIn) return "absent";
-  if (!lateAfter) return "present";
   const inMin = wallTimeToMinutesSinceMidnight(checkIn);
-  const lateMin = wallTimeToMinutesSinceMidnight(lateAfter);
-  if (Number.isFinite(inMin) && Number.isFinite(lateMin) && inMin > lateMin) {
-    return "late";
+  if (!Number.isFinite(inMin)) return "present";
+
+  // A shift's own late_after wins ("later than" that time); otherwise apply the company default.
+  if (lateAfter) {
+    const lateMin = wallTimeToMinutesSinceMidnight(lateAfter);
+    if (Number.isFinite(lateMin)) return inMin > lateMin ? "late" : "present";
   }
-  return "present";
+  const defaultLateMin = wallTimeToMinutesSinceMidnight(DEFAULT_LATE_FROM);
+  return Number.isFinite(defaultLateMin) && inMin >= defaultLateMin ? "late" : "present";
 }
 
 function isPresentStatus(status) {

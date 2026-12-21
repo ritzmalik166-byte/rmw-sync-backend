@@ -11,6 +11,7 @@ import {
   get_single_org_team_member_controller,
   get_team_activity_feed_controller,
   get_team_member_exit_process_reports_controller,
+  get_org_team_hierarchy_controller,
 } from "../controllers/org_team.controller.js";
 import user_feature_access_checker from "../middlewares/user_feature_access_checker.js";
 import user_membership_checker from "../middlewares/user_membership_checker.js";
@@ -69,6 +70,13 @@ router.get(
   user_validation_middleware,
   req_sender_auth, user_membership_checker,
   get_team_member_exit_process_reports_controller,
+);
+router.get(
+  "/hierarchy",
+  user_validation_middleware,
+  req_sender_auth, user_membership_checker,
+  employee_feature_checker("employee-management", "team-management", "read"),
+  get_org_team_hierarchy_controller,
 );
 router.get(
   "/get-all-teams",

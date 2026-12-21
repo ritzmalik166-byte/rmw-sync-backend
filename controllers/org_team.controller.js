@@ -2049,3 +2049,75 @@ export const get_team_member_exit_process_reports_controller = async (
     });
   }
 };
+/**
+ * GET /api/org-teams/hierarchy?org_id=
+ * Org chart: organization → leadership (owner / admin / hr / manager roles) → teams (team admin
+ * as manager) → members. Each person carries role and designation (apt_user_designations).
+ */
+export const get_org_team_hierarchy_controller = async (req, res) => {
+  try {
+    const orgId = req.org_id;
+    const db = pool.promise();
+    const [[org]] = await db.query(`SELECT id, org_name, owner_id FROM apt_organizations WHERE id = ?`, [orgId]);
+    if (!org) return res.status(404).json({ success: false, message: "Organization not found" });
+
+    const [people] = await db.query(
+      `SELECT u.id AS user_id, u.user_name, u.user_email, u.user_image, om.emp_code, om.is_active,
+              COALESCE(r.role_name, 'employee') AS role_name, d.designation_name
+       FROM apt_org_members om
+       INNER JOIN apt_users u ON u.id = om.user_id
+       LEFT JOIN apt_user_roles ur ON ur.user_id = om.user_id AND ur.org_id = om.org_id
+       LEFT JOIN apt_roles r ON r.id = ur.role_id AND r.org_id = om.org_id
+       LEFT JOIN apt_user_designations ud ON ud.user_id = om.user_id AND ud.org_id = om.org_id
+       LEFT JOIN apt_designations d ON d.id = ud.designation_id
+       WHERE om.org_id = ?
+       ORDER BY u.user_name`,
+      [orgId],
+    );
+    const [teams] = await db.query(
+      `SELECT id AS team_id, team_name, team_info, admin_id, created_at
+       FROM org_teams WHERE org_id = ? ORDER BY team_name`,
+      [orgId],
+    );
+    const [members] = await db.query(
+      `SELECT team_id, user_id, DATE_FORMAT(joined_date, '%Y-%m-%d') AS joined_date
+       FROM team_members WHERE org_id = ? AND leave_date IS NULL`,
+      [orgId],
+    );
+
+    const byId = new Map(people.map((p) => [Number(p.user_id), { ...p, is_owner: Number(p.user_id) === Number(org.owner_id) }]));
+    const inTeam = new Set();
+    const teamNodes = teams.map((t) => {
+      const list = members.filter((m) => Number(m.team_id) === Number(t.team_id));
+      list.forEach((m) => inTeam.add(Number(m.user_id)));
+      return {
+        ...t,
+        manager: byId.get(Number(t.admin_id)) ?? null,
+        members: list
+          .filter((m) => Number(m.user_id) !== Number(t.admin_id))
+          .map((m) => ({ ...(byId.get(Number(m.user_id)) ?? { user_id: m.user_id, user_name: "Unknown" }), joined_date: m.joined_date }))
+          .sort((a, b) => String(a.user_name).localeCompare(String(b.user_name))),
+      };
+    });
+    const leadershipRoles = new Set(["admin", "hr", "manager"]);
+    const leadership = [...byId.values()]
+      .filter((p) => p.is_owner || leadershipRoles.has(String(p.role_name).toLowerCase()))
+      .sort((a, b) => Number(b.is_owner) - Number(a.is_owner) || String(a.user_name).localeCompare(String(b.user_name)));
+    const leaderIds = new Set(leadership.map((p) => Number(p.user_id)));
+    const unassigned = [...byId.values()].filter((p) => !inTeam.has(Number(p.user_id)) && !leaderIds.has(Number(p.user_id)) && Number(p.is_active) === 1);
+
+    return res.json({
+      success: true,
+      data: {
+        organization: { org_id: org.id, org_name: org.org_name, owner: byId.get(Number(org.owner_id)) ?? null },
+        leadership,
+        teams: teamNodes,
+        unassigned,
+        totals: { people: byId.size, teams: teamNodes.length, in_teams: inTeam.size, unassigned: unassigned.length },
+      },
+    });
+  } catch (err) {
+    console.error("[org-teams] hierarchy", err);
+    return res.status(500).json({ success: false, message: "Could not load team hierarchy" });
+  }
+};

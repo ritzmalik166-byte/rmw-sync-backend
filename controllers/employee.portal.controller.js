@@ -1,6 +1,7 @@
 /**
  * Employee portal (read-only) — data for the employee dashboard and attendance pages.
- * Every endpoint returns ONLY the logged-in user's own data (req.user.user_id, req.org_id).
+ * Endpoints return the data of req.subject_user_id (set by portal_subject_resolver: the signed-in
+ * user, or for owner/admin/hr a colleague passed as ?user_id=) within req.org_id.
  *
  * Sources (all local MySQL):
  *   attendance                 portal attendance (live, from biometric poller)
@@ -67,7 +68,7 @@ function bucketOf(code) {
   return c ? "other" : null;
 }
 
-async function loadIdentity(userId, orgId) {
+export async function loadIdentity(userId, orgId) {
   const [[row]] = await db().query(
     `SELECT u.id AS user_id, u.user_name, u.user_email, u.user_phone, u.created_at,
             om.emp_code, r.role_name,
@@ -110,7 +111,7 @@ async function loadShift(userId, orgId, esslEmployeeId) {
 }
 
 /** Per-day merged attendance for a month (eSSL calculated + portal live). */
-async function loadMonthDays(userId, orgId, esslEmployeeId, year, month) {
+export async function loadMonthDays(userId, orgId, esslEmployeeId, year, month) {
   const { from, to, days } = monthRange(year, month);
   const [esslRows] = esslEmployeeId
     ? await db().query(
@@ -208,7 +209,7 @@ function summarize(days) {
 }
 
 async function requireIdentity(req, res) {
-  const identity = await loadIdentity(req.user.user_id, req.org_id);
+  const identity = await loadIdentity(req.subject_user_id, req.org_id);
   if (!identity) {
     res.status(404).json({ message: "User not found" });
     return null;
@@ -220,7 +221,7 @@ async function requireIdentity(req, res) {
 export const getEmployeeDashboard = async (req, res) => {
   try {
     const orgId = req.org_id;
-    const userId = req.user.user_id;
+    const userId = req.subject_user_id;
     const me = await requireIdentity(req, res);
     if (!me) return;
     const now = new Date();
@@ -321,7 +322,7 @@ export const getEmployeeMonthAttendance = async (req, res) => {
     if (!ym) return res.status(400).json({ message: "Invalid month/year" });
     const me = await requireIdentity(req, res);
     if (!me) return;
-    const days = await loadMonthDays(req.user.user_id, req.org_id, me.essl_employee_id, ym.year, ym.month);
+    const days = await loadMonthDays(req.subject_user_id, req.org_id, me.essl_employee_id, ym.year, ym.month);
     const past = days.filter((d) => d.date <= todayYmd());
     return res.json({ success: true, data: { ...ym, summary: summarize(past), days } });
   } catch (err) {
@@ -411,7 +412,7 @@ export const getEmployeeRules = async (req, res) => {
     const me = await requireIdentity(req, res);
     if (!me) return;
     const [shift, [leaveTypes], [[leaveYear]], [holidays], [statuses], [esslShifts], [devices]] = await Promise.all([
-      loadShift(req.user.user_id, orgId, me.essl_employee_id),
+      loadShift(req.subject_user_id, orgId, me.essl_employee_id),
       db().query(
         `SELECT lt.id, lt.leave_type_name, el.short_name, el.yearly_limit, el.carry_forward_limit, el.gender,
                 el.consider_weekly_off, el.consider_holiday, el.allow_negative_balance, el.marked_as
@@ -451,7 +452,7 @@ export const getEmployeeRules = async (req, res) => {
 export const getEmployeeProfile = async (req, res) => {
   try {
     const orgId = req.org_id;
-    const userId = req.user.user_id;
+    const userId = req.subject_user_id;
     const me = await requireIdentity(req, res);
     if (!me) return;
     const eid = me.essl_employee_id;
@@ -538,5 +539,44 @@ export const getEmployeeProfile = async (req, res) => {
   } catch (err) {
     console.error("[employee-portal] profile", err);
     return res.status(500).json({ message: "Could not load profile" });
+  }
+};
+
+/** GET /api/employee-portal/leave-requests?org_id=&user_id= — the subject's leave applications (newest first). */
+export const getEmployeeLeaveRequests = async (req, res) => {
+  try {
+    const userId = req.subject_user_id;
+    const orgId = req.org_id;
+    const [[current], [legacy]] = await Promise.all([
+      db().query(
+        `SELECT el.id, COALESCE(lt.leave_type_name, IF(el.leave_type_id = 0, 'Unpaid leave', 'Leave')) AS leave_type,
+                DATE_FORMAT(el.start_date, '%Y-%m-%d') AS start_date, DATE_FORMAT(el.end_date, '%Y-%m-%d') AS end_date,
+                el.leave_days, el.leave_duration, el.reason, LOWER(el.leave_status) AS status,
+                DATE_FORMAT(el.created_at, '%Y-%m-%d %H:%i:%s') AS applied_at
+         FROM employee_leave el
+         LEFT JOIN leave_types lt ON lt.id = el.leave_type_id
+         WHERE el.user_id = ? AND el.org_id = ?
+         ORDER BY el.start_date DESC LIMIT 100`,
+        [userId, orgId],
+      ),
+      db().query(
+        `SELECT id, COALESCE(leave_type, 'Leave') AS leave_type,
+                DATE_FORMAT(start_date, '%Y-%m-%d') AS start_date, DATE_FORMAT(end_date, '%Y-%m-%d') AS end_date,
+                DATEDIFF(end_date, start_date) + 1 AS leave_days, NULL AS leave_duration, reason, LOWER(status) AS status,
+                DATE_FORMAT(created_at, '%Y-%m-%d %H:%i:%s') AS applied_at
+         FROM leave_quiry
+         WHERE user_id = ? AND org_id = ?
+         ORDER BY start_date DESC LIMIT 100`,
+        [userId, orgId],
+      ),
+    ]);
+    const rows = [
+      ...current.map((r) => ({ ...r, source: "portal" })),
+      ...legacy.map((r) => ({ ...r, id: `q${r.id}`, source: "legacy" })),
+    ].sort((a, b) => String(b.start_date).localeCompare(String(a.start_date)));
+    return res.json({ success: true, data: rows });
+  } catch (err) {
+    console.error("[employee-portal] leave-requests", err);
+    return res.status(500).json({ message: "Could not load leave requests" });
   }
 };

@@ -48,6 +48,9 @@ import employeeLeaveManagementRoutes from "./routes/employee.leave.management.ro
 import regularizationRoutes from "./routes/regularization/regularization.routes.js";
 import compOffManagementRoutes from "./routes/comp-off-management/comp-off-management.routes.js";
 import employeePortalRoutes from "./routes/employee.portal.routes.js";
+import payrollRoutes from "./routes/payroll.routes.js";
+import { ensurePayrollSchema } from "./db/ensurePayrollSchema.js";
+import { startPayrollAgent } from "./jobs/payroll.agent.js";
 import "./jobs/auto_backup.agent.js";
 dotenv.config();
 
@@ -180,6 +183,9 @@ app.use("/api/comp-off-management", compOffManagementRoutes);
 // Employee self-service portal (dashboard + attendance pages)
 app.use("/api/employee-portal", employeePortalRoutes);
 
+// Payroll: salary structures, monthly payroll runs, payslips (employee self + HR / managers)
+app.use("/api/payroll", payrollRoutes);
+
 const PORT = Number(process.env.PORT) || 3002;
 socket_server.listen(PORT, async () => {
   // Each step is isolated so a DB being down at boot (e.g. XAMPP MySQL not started yet)
@@ -188,6 +194,7 @@ socket_server.listen(PORT, async () => {
     ["leave schema", ensureLeaveQuirySchema],
     ["mongo", connectMongo],
     ["biometric schema", ensureBiometricSchema],
+    ["payroll schema", ensurePayrollSchema],
   ]) {
     try {
       await step();
@@ -209,6 +216,7 @@ socket_server.listen(PORT, async () => {
       console.log(`[startup] biometric sync skipped: ${syncDecision.reason}`);
     }
     startRegularizationAgent();
+    startPayrollAgent();
   } catch (err) {
     console.error("[startup] schema/migration failed:", err.message);
   }
