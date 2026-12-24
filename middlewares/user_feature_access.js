@@ -39,11 +39,10 @@ async function user_feature_access(req, res, next) {
             `,
       [user_role[0].role_id, org_id],
     );
-    if (!user_role_features || user_role_features.length === 0) {
-      return res.status(400).json({
-        success: false,
-        message: "No user role features found",
-      });
+    // A role without features of its own (employee) is fine: what this person may open is checked per employee, not per role.
+    if (!user_role_features.length) {
+      req.accessible_features = [];
+      return next();
     }
 
     // Get All Features Override Of The User Role ::

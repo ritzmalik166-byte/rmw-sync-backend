@@ -6,11 +6,14 @@
 import { pool } from "../db/connect.js";
 import {
   MONTH_NAMES, availableFrom, buildStructure, generateRun, getCurrentStructure, getOrComputePayslip, getRun, getSettings,
-  getStructureHistory, isMonthComplete, lastCompletedMonth, listEmployeesWithStructures, listPayslipMonths, listRunPayslips,
-  parsePeriod, saveStructure, setRunStatus, updateSettings,
+  getPayslipHistory, getPayslips, getStructureHistory, isMonthComplete, lastCompletedMonth, listEmployeesWithStructures, listOrgMonths, listPayslipMonths,
+  listRunPayslips, parsePeriod, refreshDraftPayslips, saveStructure, setRunStatus, updateSettings,
 } from "../services/payroll/payrollService.js";
 import { previewStructure } from "../services/payroll/payrollCalculator.js";
+import { SALARY_KEY_SECONDS, createSalaryKey } from "../middlewares/salary_lock.js";
+import { confirmPassword } from "../services/profileUpdate.js";
 import { renderPayslipPdf } from "../services/payroll/payslipPdf.js";
+import { zipFiles } from "../utils/zip.js";
 
 const db = () => pool.promise();
 
@@ -34,7 +37,7 @@ async function logActivity(orgId, actorId, type, overview) {
 
 async function requireMember(orgId, userId) {
   const [[row]] = await db().query(
-    "SELECT u.id, u.user_name FROM apt_org_members m JOIN apt_users u ON u.id = m.user_id WHERE m.org_id = ? AND m.user_id = ? LIMIT 1",
+    "SELECT u.id, u.user_name, u.user_image, m.emp_code FROM apt_org_members m JOIN apt_users u ON u.id = m.user_id WHERE m.org_id = ? AND m.user_id = ? LIMIT 1",
     [orgId, userId],
   );
   if (!row) {
@@ -92,9 +95,11 @@ async function salaryOverview(orgId, userId) {
   };
 }
 
+const pdfName = (slip) => `Payslip_${slip.employee?.emp_code || slip.user_id}_${slip.period_year}-${String(slip.period_month).padStart(2, "0")}.pdf`;
+
 async function sendPayslipPdf(res, slip) {
   const pdf = await renderPayslipPdf(slip);
-  const name = `Payslip_${slip.employee?.emp_code || slip.user_id}_${slip.period_year}-${String(slip.period_month).padStart(2, "0")}.pdf`;
+  const name = pdfName(slip);
   res.setHeader("Content-Type", "application/pdf");
   res.setHeader("Content-Disposition", `attachment; filename="${name}"`);
   res.setHeader("Access-Control-Expose-Headers", "Content-Disposition");
@@ -112,6 +117,27 @@ function requirePeriod(req) {
 }
 
 // ------------------------------------------------------------------ employee (self)
+
+/** Trade the login password for a short-lived key that opens the salary routes. */
+export const unlockMySalary = async (req, res) => {
+  try {
+    const userId = Number(req.user.user_id);
+    await confirmPassword(userId, req.body?.password);
+    res.setHeader("Cache-Control", "no-store");
+    return res.json({ success: true, data: { key: createSalaryKey(userId, req.org_id), seconds: SALARY_KEY_SECONDS } });
+  } catch (err) {
+    return fail(res, err, "Could not check your password");
+  }
+};
+
+/** Every completed month's payslip, newest first, without the day-by-day log. */
+export const getMySalaryHistory = async (req, res) => {
+  try {
+    return res.json({ success: true, data: await getPayslipHistory(req.org_id, Number(req.user.user_id)) });
+  } catch (err) {
+    return fail(res, err, "Could not load salary history");
+  }
+};
 
 export const getMySalary = async (req, res) => {
   try {
@@ -141,9 +167,12 @@ export const downloadMyPayslip = async (req, res) => {
 
 // ------------------------------------------------------------------ management
 
+/** Owner, admin and HR can change salaries; anyone else needs the "update" permission on the feature. */
+const canEdit = (req) => !req.feature_access || req.feature_access.granted_permissions.includes("update");
+
 export const listEmployees = async (req, res) => {
   try {
-    const employees = await listEmployeesWithStructures(req.org_id);
+    const [employees, months] = await Promise.all([listEmployeesWithStructures(req.org_id), listOrgMonths(req.org_id)]);
     const withStructure = employees.filter((e) => e.structure);
     const sum = (k) => withStructure.reduce((a, e) => a + (e.summary?.[k] || 0), 0);
     return res.json({
@@ -161,6 +190,8 @@ export const listEmployees = async (req, res) => {
         },
         current_month: currentMonthInfo(),
         last_completed: lastCompletedMonth(),
+        months,
+        can_edit: canEdit(req),
       },
     });
   } catch (err) {
@@ -173,9 +204,20 @@ export const getEmployeeSalary = async (req, res) => {
     const userId = Number(req.query.user_id);
     const member = await requireMember(req.org_id, userId);
     const [overview, history] = await Promise.all([salaryOverview(req.org_id, userId), getStructureHistory(req.org_id, userId)]);
-    return res.json({ success: true, data: { employee: { user_id: member.id, user_name: member.user_name }, ...overview, history } });
+    return res.json({ success: true, data: { employee: { user_id: member.id, user_name: member.user_name, user_image: member.user_image, emp_code: member.emp_code }, ...overview, history, can_edit: canEdit(req) } });
   } catch (err) {
     return fail(res, err, "Could not load employee salary");
+  }
+};
+
+/** Every completed month's payslip of one employee, newest first. */
+export const getEmployeeHistory = async (req, res) => {
+  try {
+    const userId = Number(req.query.user_id);
+    await requireMember(req.org_id, userId);
+    return res.json({ success: true, data: await getPayslipHistory(req.org_id, userId) });
+  } catch (err) {
+    return fail(res, err, "Could not load salary history");
   }
 };
 
@@ -197,6 +239,8 @@ export const saveSalaryStructure = async (req, res) => {
     const result = await saveStructure(req.org_id, userId, req.body, actor);
     await logActivity(req.org_id, actor, "SAVE_SALARY_STRUCTURE",
       `Salary structure for ${member.user_name} from ${result.structure.effective_from}: gross ${result.structure.monthly_gross}, basic ${result.structure.basic}, PF ${result.preview.deductions.employee_pf}, net ${result.preview.net_take_home}`);
+    await refreshDraftPayslips(req.org_id, userId, result.structure.effective_from)
+      .catch((err) => console.error("[payroll] refresh after salary change:", err.message)); // the salary is saved; slips recalculate when opened
     return res.json({ success: true, message: "Salary structure saved", data: result });
   } catch (err) {
     return fail(res, err, "Could not save salary structure");
@@ -213,6 +257,7 @@ export const deleteSalaryStructure = async (req, res) => {
     await db().query("UPDATE payroll_payslips SET structure_id = NULL WHERE structure_id = ?", [id]);
     await db().query("DELETE FROM payroll_salary_structures WHERE id = ?", [id]);
     await logActivity(req.org_id, Number(req.user.user_id), "DELETE_SALARY_STRUCTURE", `Deleted salary revision ${row.eff} of user #${row.user_id}`);
+    await refreshDraftPayslips(req.org_id, row.user_id, row.eff).catch((err) => console.error("[payroll] refresh after salary change:", err.message));
     return res.json({ success: true, message: "Revision deleted" });
   } catch (err) {
     return fail(res, err, "Could not delete structure");
@@ -286,6 +331,58 @@ export const downloadEmployeePayslip = async (req, res) => {
     return await sendPayslipPdf(res, await getOrComputePayslip(req.org_id, userId, year, month));
   } catch (err) {
     return fail(res, err, "Could not create payslip PDF");
+  }
+};
+
+const MAX_BULK = 600;
+
+/** Payslips for the people and months in the request body. */
+async function bulkPayslips(req) {
+  const bad = (message) => Object.assign(new Error(message), { status: 400 });
+  const list = (v) => (Array.isArray(v) ? v : []);
+  const userIds = [...new Set(list(req.body?.user_ids).map(Number))].filter((n) => Number.isInteger(n) && n > 0);
+  const months = list(req.body?.months).map(parsePeriod);
+  if (!userIds.length || !months.length || months.includes(null)) throw bad("Choose at least one employee and one month");
+  if (userIds.length * months.length > MAX_BULK) throw bad(`Choose up to ${MAX_BULK} payslips at a time`);
+  const [members] = await db().query("SELECT DISTINCT user_id FROM apt_org_members WHERE org_id = ? AND user_id IN (?)", [req.org_id, userIds]);
+  const known = new Set(members.map((m) => m.user_id));
+  const slips = await getPayslips(req.org_id, userIds.filter((id) => known.has(id)), months);
+  if (!slips.length) throw Object.assign(new Error("There are no payslips for this choice. Set a salary first."), { status: 404 });
+  return slips;
+}
+
+export const listBulkPayslips = async (req, res) => {
+  try {
+    const slips = await bulkPayslips(req);
+    for (const s of slips) if (s.attendance) delete s.attendance.days;
+    return res.json({ success: true, data: slips });
+  } catch (err) {
+    return fail(res, err, "Could not load payslips");
+  }
+};
+
+/** One PDF per payslip, together in a ZIP file. */
+export const downloadBulkPayslips = async (req, res) => {
+  try {
+    const slips = await bulkPayslips(req);
+    const files = [];
+    for (const slip of slips) {
+      const person = String(slip.employee?.name ?? "").replace(/[^\p{L}\p{M}\p{N} .-]/gu, "").trim().replace(/ +/g, "_");
+      // the user id keeps two people with the same code and name apart
+      let name = pdfName(slip).replace(".pdf", person ? `_${person}.pdf` : ".pdf");
+      if (files.some((f) => f.name === name)) name = name.replace(".pdf", `_${slip.user_id}.pdf`);
+      files.push({ name, data: await renderPayslipPdf(slip) });
+    }
+    const label = (s) => `${s.period_year}-${String(s.period_month).padStart(2, "0")}`;
+    const spans = slips.map(label).sort();
+    const one = new Set(slips.map((s) => s.user_id)).size === 1 ? `_${String(slips[0].employee?.emp_code || slips[0].user_id).replace(/[^A-Za-z0-9-]/g, "")}` : "";
+    const span = spans[0] === spans.at(-1) ? spans[0] : `${spans[0]}_to_${spans.at(-1)}`;
+    res.setHeader("Content-Type", "application/zip");
+    res.setHeader("Content-Disposition", `attachment; filename="Payslips${one}_${span}.zip"`);
+    res.setHeader("Access-Control-Expose-Headers", "Content-Disposition");
+    return res.send(zipFiles(files));
+  } catch (err) {
+    return fail(res, err, "Could not create the payslip PDFs");
   }
 };
 

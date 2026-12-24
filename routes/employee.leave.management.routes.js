@@ -10,8 +10,8 @@ import {
   get_single_leave,
   get_leave_reviewers,
   get_leaves_where_i_am_reviewer,
-  perform_leave_review,
 } from "../controllers/leave_controller/leave.controller.js";
+import { get_managed_leaves, perform_leave_review } from "../controllers/leave_controller/leave.review.controller.js";
 
 const router = Router();
 
@@ -28,6 +28,8 @@ router.get("/get-all-leaves", ...auth, get_my_all_leaves);
 router.get("/get-leave/:id", ...auth, get_single_leave);
 router.get("/get-leave-reviewers", ...auth, get_leave_reviewers);
 router.get("/get-leaves-where-i-am-reviewer", ...auth, get_leaves_where_i_am_reviewer);
+// everything a manager, HR or admin may see, with what they can do about each request
+router.get("/get-managed-leaves", ...auth, get_managed_leaves);
 router.patch("/perform-leave-review", ...auth, perform_leave_review);
 
 export default router;

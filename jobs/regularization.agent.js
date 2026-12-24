@@ -30,8 +30,10 @@ export function monthlyRegularizationValidity(referenceDate = new Date()) {
 
 async function fetchAllOrganizations(connection) {
   const [rows] = await connection.query(
+    // organizations with an attendance policy renew tickets per cycle (jobs/monthEnd.agent.js), not monthly
     `SELECT id, owner_id
      FROM apt_organizations
+     WHERE id NOT IN (SELECT org_id FROM org_attendance_policy)
      ORDER BY id ASC`,
   );
   return rows;

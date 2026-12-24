@@ -2,10 +2,10 @@ import { pool } from "../db/connect.js";
 import employee_feature_checker from "./employee_feature_checker.js";
 
 /**
- * Payroll management access: the org owner, or an admin / hr / manager role in the org.
+ * Payroll management access: the org owner, or an admin / hr role in the org. Being a manager is not enough.
  * Anyone else needs the "payroll-management → manage-salary" feature with the given permission.
  */
-const MANAGER_ROLES = ["admin", "hr", "manager"];
+const PAYROLL_ROLES = ["admin", "hr"];
 
 const payroll_manager_access = (permission = "read") => {
   const fallback = employee_feature_checker("payroll-management", "manage-salary", permission);
@@ -19,8 +19,8 @@ const payroll_manager_access = (permission = "read") => {
         db.query(
           `SELECT LOWER(r.role_name) AS role_name FROM apt_user_roles ur
            JOIN apt_roles r ON r.id = ur.role_id AND r.org_id = ur.org_id
-           WHERE ur.user_id = ? AND ur.org_id = ? AND LOWER(r.role_name) IN (${MANAGER_ROLES.map(() => "?").join(",")}) LIMIT 1`,
-          [userId, orgId, ...MANAGER_ROLES],
+           WHERE ur.user_id = ? AND ur.org_id = ? AND LOWER(r.role_name) IN (${PAYROLL_ROLES.map(() => "?").join(",")}) LIMIT 1`,
+          [userId, orgId, ...PAYROLL_ROLES],
         ),
       ]);
       if (owner.length || role.length) {

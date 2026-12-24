@@ -126,6 +126,11 @@ export const FEATURE_CATALOG = [
     ],
   },
   {
+    name: "Asset Management",
+    val: "asset-management",
+    subs: [["Manage Assets", "manage-assets"]],
+  },
+  {
     name: "Manage Organization Information",
     val: "manage-organization-information",
     subs: [["Manage Organization Information", "manage-organization-information"]],

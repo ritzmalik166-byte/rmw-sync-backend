@@ -1,4 +1,5 @@
 import db, { pool } from "../db/connect.js";
+import { hasFeatureGrant } from "../helper/feature_grant.js";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import dotenv from "dotenv";
@@ -619,7 +620,8 @@ export const update_user_role_controller = async (req, res) => {
     if (
       !action_user ||
       (action_user.user_role_name !== "admin" &&
-        action_user.user_role_name !== "hr")
+        action_user.user_role_name !== "hr" &&
+        !req.feature_access)
     ) {
       return res.status(401).json({ message: "Unauthorized" });
     }
@@ -820,7 +822,7 @@ export const update_user_name_email_phone_password_controller1 = async (
     const user = req.user;
     if (
       !user ||
-      (user.user_role_name !== "admin" && user.user_role_name !== "hr")
+      (user.user_role_name !== "admin" && user.user_role_name !== "hr" && !req.feature_access)
     ) {
       return res.status(401).json({ message: "Unauthorized" });
     }
@@ -1129,7 +1131,7 @@ export const update_user_name_email_phone_password_controller = async (
     const user = req.user;
     if (
       !user ||
-      (user.user_role_name !== "admin" && user.user_role_name !== "hr")
+      (user.user_role_name !== "admin" && user.user_role_name !== "hr" && !req.feature_access)
     ) {
       return res.status(401).json({ message: "Unauthorized" });
     }
@@ -1306,7 +1308,7 @@ export const delete_user_controller = async (req, res) => {
     const user = req.user;
     if (
       !user ||
-      (user.user_role_name !== "admin" && user.user_role_name !== "hr")
+      (user.user_role_name !== "admin" && user.user_role_name !== "hr" && !req.feature_access)
     ) {
       return res.status(401).json({ message: "Unauthorized" });
     }
@@ -2446,7 +2448,8 @@ export const get_single_user_address_controller = async (req, res) => {
     }
 
     const canReadOtherUser =
-      user_role_name === "admin" || user_role_name === "hr";
+      user_role_name === "admin" || user_role_name === "hr" ||
+      (await hasFeatureGrant(org_id, action_user_id, "manage-employee"));
     if (String(action_user_id) !== String(user_id) && !canReadOtherUser) {
       return res
         .status(403)

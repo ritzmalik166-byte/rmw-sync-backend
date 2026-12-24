@@ -3,19 +3,9 @@ import uploadToCloudinary, {
   destroyFromCloudinary,
 } from "../config/cloudinary.js";
 import { isEmployeeExists } from "../helper/employee_checker.js";
-
-/** Matches `employee_assets.asset_type` ENUM in db_tables.md */
-const ASSET_TYPES = [
-  "laptop",
-  "mobile",
-  "software",
-  "email",
-  "sim",
-  "id_card",
-  "monitor",
-  "access_card",
-  "other",
-];
+import { ASSET_CONDITIONS, ASSET_TYPES } from "../db/ensureAssetSchema.js";
+import { notifyAsset, registerAssignment, syncRegister } from "../services/assets/register.js";
+import { ASSET_ACCESS_DENIED, canManageAssetsOf } from "../helper/asset_access.js";
 
 const ASSET_TYPE_SET = new Set(ASSET_TYPES);
 
@@ -215,6 +205,11 @@ export const add_assets_controller = async (req, res) => {
       });
     }
 
+    const holders = assets.map((a) => a?.employee_id).filter((v) => !isBlank(v));
+    if (holders.length && !(await canManageAssetsOf(org_id, performed_by, holders))) {
+      return res.status(403).json({ success: false, message: ASSET_ACCESS_DENIED });
+    }
+
     const files = Array.isArray(req.files) ? req.files : [];
     const fileByField = new Map();
     for (const f of files) {
@@ -278,6 +273,15 @@ export const add_assets_controller = async (req, res) => {
         });
       }
 
+      const serial_number = isBlank(row.serial_number) ? null : String(row.serial_number).trim();
+      const asset_condition = isBlank(row.asset_condition) ? null : String(row.asset_condition).trim().toLowerCase();
+      if (serial_number != null && serial_number.length > 120) {
+        return res.status(400).json({ success: false, message: `assets[${i}].serial_number must be at most 120 characters` });
+      }
+      if (asset_condition != null && !ASSET_CONDITIONS.includes(asset_condition)) {
+        return res.status(400).json({ success: false, message: `assets[${i}].asset_condition must be one of: ${ASSET_CONDITIONS.join(", ")}` });
+      }
+
       const ho = normalizeHandoverDt(row.handover_date_time);
       if (ho === "INVALID") {
         return res.status(400).json({
@@ -332,6 +336,8 @@ export const add_assets_controller = async (req, res) => {
         asset_name,
         asset_summary: asset_summary === "" ? null : asset_summary,
         asset_type,
+        serial_number,
+        asset_condition,
         handover_date_time: ho,
         imageFile: imageFile || null,
         image_field,
@@ -380,8 +386,8 @@ export const add_assets_controller = async (req, res) => {
         const [insertResult] = await connection.query(
           `INSERT INTO employee_assets
             (employee_id, org_id, asset_given_by_id, asset_name, asset_summary, asset_type,
-             asset_image_url, asset_status, is_returned, returned_to_id, handover_date_time)
-           VALUES (?, ?, ?, ?, ?, ?, ?, 'active', FALSE, NULL, ?)`,
+             asset_image_url, asset_status, is_returned, returned_to_id, handover_date_time, serial_number, asset_condition)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'active', FALSE, NULL, ?, ?, ?)`,
           [
             p.employee_id,
             p.org_id,
@@ -391,6 +397,8 @@ export const add_assets_controller = async (req, res) => {
             p.asset_type,
             p.asset_image_url,
             p.handover_date_time,
+            p.serial_number,
+            p.asset_condition,
           ],
         );
 
@@ -399,6 +407,13 @@ export const add_assets_controller = async (req, res) => {
             statusCode: 400,
           });
         }
+
+        await registerAssignment(connection, insertResult.insertId);
+        await notifyAsset(connection, p.org_id, p.employee_id, {
+          key: `asset:${insertResult.insertId}`,
+          title: `${p.asset_name} was assigned to you`,
+          body: "See its details on your Assets page.",
+        });
 
         inserted.push({
           id: insertResult.insertId,
@@ -558,6 +573,12 @@ export const update_assets_controller_using_patch = async (req, res) => {
 
       const existing = existingRows[0];
 
+      // both the present holder and, when the asset is moved, the new one
+      const holders = [existing.employee_id, ...(isBlank(row.employee_id) ? [] : [row.employee_id])];
+      if (!(await canManageAssetsOf(org_id, performed_by, holders))) {
+        return res.status(403).json({ success: false, message: ASSET_ACCESS_DENIED });
+      }
+
       let employee_id =
         row.employee_id != null && !isBlank(row.employee_id)
           ? row.employee_id
@@ -685,7 +706,7 @@ export const update_assets_controller_using_patch = async (req, res) => {
 
       prepared.push({
         index: i,
-        id,
+        id: existing.id,
         existing,
         employee_id,
         asset_given_by_id,
@@ -769,6 +790,7 @@ export const update_assets_controller_using_patch = async (req, res) => {
             statusCode: 400,
           });
         }
+        await syncRegister(connection, p.id);
 
         updated.push({
           id: p.id,
@@ -939,6 +961,10 @@ export const return_assets_of_employee_controller_using_patch = async (req, res)
 
         const assetRow = rows[0];
 
+        if (!(await canManageAssetsOf(org_id, performed_by, [assetRow.employee_id], connection))) {
+          throw Object.assign(new Error(ASSET_ACCESS_DENIED), { statusCode: 403 });
+        }
+
         if (assetRow.asset_status === "returned" || assetRow.is_returned) {
           throw Object.assign(
             new Error(`returns[${i}]: asset is already marked returned`),
@@ -982,9 +1008,10 @@ export const return_assets_of_employee_controller_using_patch = async (req, res)
           `UPDATE employee_assets SET
              asset_status = 'returned',
              is_returned = TRUE,
+             returned_at = NOW(),
              returned_to_id = ?
            WHERE id = ? AND org_id = ?`,
-          [returned_to_id, asset_id, org_id],
+          [returned_to_id, assetRow.id, org_id],
         );
 
         if (!upd.affectedRows) {
@@ -994,7 +1021,7 @@ export const return_assets_of_employee_controller_using_patch = async (req, res)
         }
 
         processed.push({
-          asset_id: Number(asset_id),
+          asset_id: assetRow.id,
           employee_id: assetRow.employee_id,
           returned_to_id: Number(returned_to_id),
           asset_status: "returned",
@@ -1134,6 +1161,10 @@ export const get_assets_by_user_controller = async (req, res) => {
       });
     }
 
+    if (Number(employee_user_id) !== Number(performed_by) && !(await canManageAssetsOf(org_id, performed_by, [employee_user_id]))) {
+      return res.status(403).json({ success: false, message: ASSET_ACCESS_DENIED });
+    }
+
     const [empRows] = await pool.promise().query(
       "SELECT id FROM apt_users WHERE id = ? LIMIT 1",
       [employee_user_id],
@@ -1236,6 +1267,10 @@ export const get_single_asset_controller = async (req, res) => {
       });
     }
 
+    if (Number(rows[0].employee_id) !== Number(performed_by) && !(await canManageAssetsOf(org_id, performed_by, [rows[0].employee_id]))) {
+      return res.status(403).json({ success: false, message: ASSET_ACCESS_DENIED });
+    }
+
     return res.status(200).json({
       success: true,
       message: "OK",
@@ -1282,11 +1317,18 @@ export const get_handover_assets_assigned_to_me = async (req, res) =>{
           WHERE hq.org_id = ? AND hq.manager_id = ?
           ORDER BY hq.updated_at DESC
           `, [org_id, my_id]);
+        // open items on the Assets page that wait for this person: tickets sent to them and assets to confirm
+        const [[waiting]] = await connection.query(`
+          SELECT (SELECT COUNT(*) FROM asset_tickets t LEFT JOIN employee_assets a ON a.id = t.asset_id
+                   WHERE t.org_id = ? AND t.reviewer_id = ? AND t.status IN ('open','in_progress') AND COALESCE(a.is_returned, 0) = 0)
+               + (SELECT COUNT(*) FROM asset_handover_requests r JOIN employee_assets a ON a.id = r.asset_id
+                   WHERE r.org_id = ? AND COALESCE(r.receiver_id, r.requested_by) = ? AND r.status = 'handed_over' AND a.is_returned = 0) AS n
+          `, [org_id, my_id, org_id, my_id]);
         if(!handover_assets.length) {
           return res.status(200).json({
             success: true,
             message: "No handover items assigned to you",
-            data: { assets: [], custom_tasks: [] },
+            data: { assets: [], custom_tasks: [], asset_requests: waiting.n },
           });
         }
         //id, employee_id, org_id, team_id, asset_id, custom_task_name, manager_id, handover_status,remarks, handover_date, employee_exit_process_id, created_at, updated_at
@@ -1329,6 +1371,7 @@ export const get_handover_assets_assigned_to_me = async (req, res) =>{
        const normalized_handover_assets = {
         assets: all_assets,
         custom_tasks: all_custom_tasks,
+        asset_requests: waiting.n,
        };
         return res.status(200).json({
           success: true,

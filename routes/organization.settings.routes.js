@@ -32,7 +32,7 @@ router.post("/create-new-ip-address", user_validation_middleware,  req_sender_au
 
 
 router.get("/get-ip-addresses", user_validation_middleware,  req_sender_auth, user_membership_checker, employee_feature_checker("company-ip-addresses-management", "manage-ip-addresses", "read"),  getAllIPAddressesController);
-router.patch("/update-ip-address", user_validation_middleware,  req_sender_auth, user_membership_checker, employee_feature_checker("company-ip-addresses-management", "manage-ip-addresses", "read"), updateCompanyIPLabelController);
+router.patch("/update-ip-address", user_validation_middleware,  req_sender_auth, user_membership_checker, employee_feature_checker("company-ip-addresses-management", "manage-ip-addresses", "update"), updateCompanyIPLabelController);
 router.delete("/delete-ip-address", user_validation_middleware,  req_sender_auth, user_membership_checker, employee_feature_checker("company-ip-addresses-management", "manage-ip-addresses", "delete"), deleteCompanyIPAddressController);
 
 // User IP Address Routes

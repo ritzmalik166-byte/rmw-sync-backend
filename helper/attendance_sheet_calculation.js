@@ -1,4 +1,5 @@
 import { wallTimeToMinutesSinceMidnight } from "../services/biometric/punchDirection.js";
+import { rowStatus } from "../services/policy/policyDays.js";
 
 const UNPAID_LEAVE_TYPE_NAME = "Unpaid Leave";
 
@@ -879,6 +880,68 @@ export function calculateAttendanceSheetExport({
       weekly_offs: sheetReport.weekly_offs,
       total_working_minutes: sheetReport.total_working_minutes,
       total_working_hours: sheetReport.total_working_hours,
+    },
+  };
+}
+
+/** Calendar day in the export's shape, from a day already judged by the company policy. */
+function policyCalendarDay(day) {
+  const dayName = getDayNameFromYmd(day.date);
+  const status = day.status === "no_record" ? "not_joined" : rowStatus(day);
+  return {
+    date: day.date, day_name: dayName, day_short: dayName.slice(0, 3), is_sunday: isSundayYmd(day.date), is_weekend: isWeekendYmd(day.date),
+    is_weekly_off: status === "weekly_off", is_future: false, is_absent: status === "absent", is_late: day.is_late,
+    check_in: day.check_in, check_out: day.check_out, attendance_status: status, policy_status: status, policy_note: day.policy_note,
+    stored_status: day.essl_status, working_time: day.duration_min || null, working_hours: minutesToHours(day.duration_min),
+    on_approved_leave: Boolean(day.leave), leave_type_name: day.leave?.name ?? null, regularization_applied: day.regularized,
+  };
+}
+
+/**
+ * Export for a period that is (partly) under the company policy. `legacy` is the older calculation for the days
+ * before it, or null. `lateSalaryDays` is what lates still cost after casual leave covered them.
+ */
+export function calculatePolicySheet({ policyDays, legacy, compOffBalance, calendarDaysInMonth, lateSalaryDays, lateLeaveDays }) {
+  const r = {
+    present_days: 0, absent_days: 0, working_days: 0, full_days: 0, half_days: 0, short_leaves: 0, paid_leaves: 0, unpaid_leaves: 0,
+    half_day_leaves: 0, late_marks: 0, weekly_offs: 0, total_working_minutes: 0, total_days: 0, holidays: 0,
+  };
+  for (const d of policyDays) {
+    if (d.status === "no_record") continue;
+    r.total_days += 1;
+    if (d.status === "weekly_off") r.weekly_offs += 1;
+    else if (d.status === "holiday") r.holidays += 1;
+    else {
+      if (d.status === "present") { r.present_days += 1; r.full_days += 1; r.working_days += 1; }
+      if (d.status === "half_day") { r.half_days += 1; r.working_days += 0.5; }
+      if (d.status === "absent" || d.status === "pending") r.absent_days += d.leave?.days === 0.5 ? 0.5 : 1;
+      if (d.leave && d.status !== "present") {
+        if (d.leave.days === 0.5) r.half_day_leaves += 0.5;
+        if (!d.leave.paid) r.unpaid_leaves += d.leave.days;
+        else r.paid_leaves += d.leave.days;
+      }
+      if (d.is_late) r.late_marks += 1;
+      r.total_working_minutes += d.duration_min;
+    }
+  }
+  const old = legacy?.sheet_report;
+  if (old) for (const k of Object.keys(r)) r[k] += Number(old[k] ?? 0);
+  const deduction = roundDecimal(lateSalaryDays + Number(old?.late_leave_deduction ?? 0));
+  const compOff = roundDecimal(Number(compOffBalance || 0));
+  const report = {
+    ...r, calendar_days_in_month: calendarDaysInMonth, comp_off_balance: compOff, late_leave_deduction: deduction, late_leaves_used: lateLeaveDays,
+    weekly_off_days: r.weekly_offs, total_working_hours: minutesToHours(r.total_working_minutes),
+    payable_days: Math.max(0, roundDecimal(r.working_days + r.paid_leaves + r.weekly_offs + r.holidays + compOff - deduction)),
+  };
+  const calendarDays = [...(legacy?.calendar_days ?? []), ...policyDays.map(policyCalendarDay)];
+  return {
+    calendar_days: calendarDays,
+    sheet_report: report,
+    summary: {
+      total_days: r.total_days, present_days: r.present_days, late_days: r.late_marks, absent_days: r.absent_days, half_day_days: r.half_days,
+      short_leave_days: r.short_leaves, on_leave_days: r.paid_leaves, late_derived_leaves: deduction,
+      total_absent_with_late_leaves: r.absent_days + deduction, weekly_off_days: r.weekly_offs, weekly_offs: r.weekly_offs,
+      total_working_minutes: r.total_working_minutes, total_working_hours: report.total_working_hours,
     },
   };
 }

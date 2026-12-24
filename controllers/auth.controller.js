@@ -115,7 +115,7 @@ export const get_user_controller = async (req, res) => {
             o.org_name,
             o.created_at AS org_created_at,
             r.role_name,
-            COALESCE(dm.dashboard_type, 'employee') AS dashboard_type
+            IF(LOWER(r.role_name) = 'manager', 'management', COALESCE(dm.dashboard_type, 'employee')) AS dashboard_type
           FROM apt_users u
           INNER JOIN apt_org_members m ON m.user_id = u.id AND m.is_active = 1
           INNER JOIN apt_organizations o ON o.id = m.org_id

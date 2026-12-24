@@ -1,5 +1,36 @@
 import db from "../db/connect.js";
 import { isEmployeeExists } from "../helper/employee_checker.js";
+import { applyPolicyToManageList, applyPolicyToRows } from "../services/policy/policyDays.js";
+
+async function fetchEmployeeProfileRows(employee_id, org_id) {
+  const [profileRows] = await db.promise().query(
+    `
+      SELECT
+        apt_users.id AS user_id,
+        apt_users.user_name,
+        apt_users.user_email,
+        apt_users.user_phone,
+        apt_users.created_at AS joining_date,
+        apt_org_members.emp_code,
+        COALESCE(apt_roles.role_name, '') AS user_role_name
+      FROM apt_users
+      INNER JOIN apt_org_members
+        ON apt_org_members.user_id = apt_users.id
+        AND apt_org_members.org_id = ?
+      LEFT JOIN apt_user_roles
+        ON apt_user_roles.user_id = apt_users.id
+        AND apt_user_roles.org_id = ?
+      LEFT JOIN apt_roles
+        ON apt_roles.id = apt_user_roles.role_id
+        AND apt_roles.org_id = ?
+      WHERE apt_users.id = ?
+      LIMIT 1
+    `,
+    [org_id, org_id, org_id, employee_id],
+  );
+
+  return profileRows;
+}
 
 async function fetchSingleUserAttendanceRows(
   employee_id,
@@ -67,39 +98,15 @@ async function fetchSingleUserAttendanceRows(
     ORDER BY user_info.attendance_date DESC
   `;
 
-  const [result] = await db.promise().query(query, queryValues);
+  const [stored] = await db.promise().query(query, queryValues);
+  const mm = String(resolvedMonth).padStart(2, "0");
+  const dd = (n) => String(n).padStart(2, "0");
+  const lastDay = new Date(resolvedYear, resolvedMonth, 0).getDate();
+  const result = await applyPolicyToRows(org_id, employee_id, stored.length ? stored : await fetchEmployeeProfileRows(employee_id, org_id), useDayFilter
+    ? { from: `${resolvedYear}-${mm}-${dd(Math.min(Number(date), lastDay))}`, to: `${resolvedYear}-${mm}-${dd(Math.min(Number(date), lastDay))}` }
+    : { from: `${resolvedYear}-${mm}-01`, to: `${resolvedYear}-${mm}-${dd(lastDay)}` });
 
-  if (result.length === 0) {
-    const [profileRows] = await db.promise().query(
-      `
-        SELECT
-          apt_users.id AS user_id,
-          apt_users.user_name,
-          apt_users.user_email,
-          apt_users.user_phone,
-          apt_users.created_at AS joining_date,
-          apt_org_members.emp_code,
-          COALESCE(apt_roles.role_name, '') AS user_role_name
-        FROM apt_users
-        INNER JOIN apt_org_members
-          ON apt_org_members.user_id = apt_users.id
-          AND apt_org_members.org_id = ?
-        LEFT JOIN apt_user_roles
-          ON apt_user_roles.user_id = apt_users.id
-          AND apt_user_roles.org_id = ?
-        LEFT JOIN apt_roles
-          ON apt_roles.id = apt_user_roles.role_id
-          AND apt_roles.org_id = ?
-        WHERE apt_users.id = ?
-        LIMIT 1
-      `,
-      [org_id, org_id, org_id, employee_id],
-    );
-
-    return profileRows;
-  }
-
-  return result;
+  return result.length ? result : fetchEmployeeProfileRows(employee_id, org_id);
 }
 
 async function assertTeamLeaderCanViewMember(
@@ -111,13 +118,14 @@ async function assertTeamLeaderCanViewMember(
   const [teamRows] = await db
     .promise()
     .query(
-      `SELECT admin_id FROM org_teams WHERE id = ? AND org_id = ? LIMIT 1`,
+      `SELECT t.admin_id, d.manager_id FROM org_teams t LEFT JOIN org_departments d ON d.id = t.department_id
+       WHERE t.id = ? AND t.org_id = ? LIMIT 1`,
       [team_id, org_id],
     );
   if (teamRows.length === 0) {
     return { ok: false, status: 404, message: "Team not found" };
   }
-  if (Number(teamRows[0].admin_id) !== Number(user_id)) {
+  if (![teamRows[0].admin_id, teamRows[0].manager_id].map(Number).includes(Number(user_id))) {
     return {
       ok: false,
       status: 403,
@@ -157,6 +165,18 @@ async function assertTeamLeaderCanViewMember(
   return { ok: true };
 }
 
+/** Re-judge a page of the employee's own rows by the policy, keeping the page's rows and order. */
+async function judgeOwnRows(user_id, rows) {
+  if (!rows.length) return rows;
+  const dates = rows.map((r) => r.date).sort();
+  const judged = await applyPolicyToRows(rows[0].org_id, user_id, rows.map((r) => ({ ...r, attendance_date: r.date })), { from: dates[0], to: dates.at(-1) });
+  const byDate = new Map(judged.map((r) => [r.attendance_date, r]));
+  return rows.map((r) => {
+    const d = byDate.get(r.date);
+    return d?.policy_status ? { ...r, check_in: d.check_in, check_out: d.check_out, working_time: d.working_time, status: d.policy_status, policy_status: d.policy_status, is_late: d.is_late } : r;
+  });
+}
+
 export const getAttendanceHistoryOfEmployeeController = async (req, res) => {
   try {
     const { user_id } = req.user || {};
@@ -190,6 +210,7 @@ export const getAttendanceHistoryOfEmployeeController = async (req, res) => {
         DATE_FORMAT(check_in, '%Y-%m-%d %H:%i:%s') AS check_in,
         DATE_FORMAT(check_out, '%Y-%m-%d %H:%i:%s') AS check_out,
         attendance_status AS status,
+        org_id,
         COALESCE(working_time, ROUND(working_hours * 60), 0) AS working_time
       FROM attendance
       WHERE user_id = ?
@@ -221,7 +242,7 @@ export const getAttendanceHistoryOfEmployeeController = async (req, res) => {
       success: true,
       page: pageNum,
       limit: limitNum,
-      data: rows,
+      data: await judgeOwnRows(user_id, rows),
     });
   } catch (error) {
     console.log("Error in getAttendanceHistoryOfEmployeeController:", error);
@@ -451,14 +472,6 @@ export const get_all_users_with_attendance_history = async (req, res) => {
             periodStats.total_check_in_late_days || 0,
           ),
         };
-      })
-      .filter((row) => {
-        if (!statusFilter) return true;
-        return (
-          String(row.employee_attendance_status || "")
-            .trim()
-            .toLowerCase() === statusFilter
-        );
       });
 
     const headerData = {
@@ -471,12 +484,17 @@ export const get_all_users_with_attendance_history = async (req, res) => {
       selected_date_on_leave_employees: selectedDateOnLeave,
     };
 
-    return res.status(200).json({
-      success: true,
+    const result = await applyPolicyToManageList(org_id, {
       selected_date: selectedDate,
       header_data: headerData,
       employees_attendance_data: employeesAttendanceData,
     });
+    if (statusFilter) {
+      result.employees_attendance_data = result.employees_attendance_data.filter(
+        (row) => String(row.employee_attendance_status || "").trim().toLowerCase() === statusFilter,
+      );
+    }
+    return res.status(200).json({ success: true, ...result });
   } catch (error) {
     console.log("Error in get_all_users_with_attendance_history:", error);
     return res.status(500).json({

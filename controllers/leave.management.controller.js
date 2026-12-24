@@ -531,13 +531,11 @@ export const updateAttendanceQueryStatusController = async (req, res) => {
       await connection.rollback();
       return res.status(400).json({ message: "User not found" });
     }
-    // Reporting manager (team admin) or HR only.
-    const canProcess = team_id
-      ? await canModerateTeamScopedRequest(connection, action_user_id, org_id, {
-          employee_id,
-          team_id,
-        })
-      : await canModerateOrgWideAsHr(connection, action_user_id, org_id);
+    // Department manager, team lead or HR only.
+    const canProcess = await canModerateTeamScopedRequest(connection, action_user_id, org_id, {
+      employee_id,
+      team_id,
+    });
     if (!canProcess) {
       await connection.rollback();
       return res
@@ -657,13 +655,11 @@ export const updateLeaveQueryStatusController = async (req, res) => {
         .json({ message: "Query has already been processed" });
     }
 
-    // Reporting manager (team admin) or HR only.
-    const canProcess = team_id
-      ? await canModerateTeamScopedRequest(connection, action_user_id, org_id, {
-          employee_id,
-          team_id,
-        })
-      : await canModerateOrgWideAsHr(connection, action_user_id, org_id);
+    // Department manager, team lead or HR only.
+    const canProcess = await canModerateTeamScopedRequest(connection, action_user_id, org_id, {
+      employee_id,
+      team_id,
+    });
     if (!canProcess) {
       await connection.rollback();
       return res
@@ -968,19 +964,42 @@ export const getAllAttendanceQueriesController = async (req, res) => {
       });
     }
 
+    // lead_team_id: the team through which this person manages the employee, if any
+    const isHr = await canModerateOrgWideAsHr(db.promise(), user_id, org_id);
     let sql = `
       SELECT 
     attendance_related_queries.*,
-    apt_users.user_name AS approved_by_name
+    apt_users.user_name AS approved_by_name,
+    employee.user_name AS employee_name,
+    employee.user_image AS employee_image,
+    (SELECT MIN(l.team_id) FROM org_reporting_lines l
+      WHERE l.user_id = attendance_related_queries.user_id AND l.org_id = attendance_related_queries.org_id AND l.manager_id = ?) AS lead_team_id,
+    EXISTS (SELECT 1 FROM org_reporting_lines l
+      WHERE l.user_id = attendance_related_queries.user_id AND l.org_id = attendance_related_queries.org_id AND l.manager_id = ?) AS is_mine
 
 FROM attendance_related_queries
 
 LEFT JOIN apt_users 
 ON attendance_related_queries.approved_by = apt_users.id
+LEFT JOIN apt_users employee
+ON attendance_related_queries.user_id = employee.id
 
 WHERE attendance_related_queries.org_id = ?
     `;
-    const params = [org_id];
+    const params = [user_id, user_id, org_id];
+
+    // HR, admin and people given attendance management see everyone; a manager sees their own teams
+    const [[access]] = await db.promise().query(
+      `SELECT EXISTS (SELECT 1 FROM apt_organizations WHERE id = ? AND owner_id = ?)
+           OR EXISTS (SELECT 1 FROM apt_user_roles ur JOIN apt_roles r ON r.id = ur.role_id WHERE ur.user_id = ? AND ur.org_id = ? AND LOWER(r.role_name) IN ('hr', 'admin'))
+           OR EXISTS (SELECT 1 FROM org_employee_sub_features_access a JOIN apt_sub_features s ON s.id = a.sub_feature_id
+                      WHERE a.employee_id = ? AND a.org_id = ? AND a.access_permission = 1 AND s.sub_feature_path = 'manage-attendances') AS everyone`,
+      [org_id, user_id, user_id, org_id, user_id, org_id]);
+    if (!access.everyone) {
+      sql += ` AND (attendance_related_queries.user_id = ? OR EXISTS (SELECT 1 FROM org_reporting_lines l
+        WHERE l.user_id = attendance_related_queries.user_id AND l.org_id = attendance_related_queries.org_id AND l.manager_id = ?))`;
+      params.push(user_id, user_id);
+    }
 
     const teamIdRaw =
       team_id != null && String(team_id).trim() !== ""
@@ -1047,7 +1066,7 @@ WHERE attendance_related_queries.org_id = ?
 
     return res.status(200).json({
       message: "Queries fetched successfully",
-      data: queries,
+      data: queries.map((q) => ({ ...q, can_decide: isHr || Boolean(q.is_mine) })),
       count: queries.length,
     });
   } catch (error) {

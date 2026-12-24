@@ -2,7 +2,6 @@ import { Router } from "express";
 import {
   get_all_users_controller,
   update_user_name_email_phone_password_controller,
-  update_user_role_controller,
   user_register_controller,
   add_user_address_controller,
   update_user_address_controller,
@@ -18,6 +17,7 @@ import {
   get_all_user_references_controller,
   get_single_user_reference_controller,
 } from "../controllers/user.controller.js";
+import { assign_user_role_controller } from "../controllers/user.roles.controller.js";
 import user_validation_middleware from "../middlewares/user_validation_middleware.js"; 
 import {
   getAllAttendanceQueriesController,
@@ -34,6 +34,7 @@ import req_sender_auth from "../middlewares/req_sender_auth.js";
 import upload from "../middlewares/multer.js";
 import user_membership_checker from "../middlewares/user_membership_checker.js";
 import employee_feature_checker from "../middlewares/employee_feature_checker.js";
+import readable_with from "../middlewares/readable_with.js";
 const router = Router();
 
 // Create Employee Route :: It Will Be Used By Admin Only
@@ -52,7 +53,7 @@ router.get(
   user_validation_middleware,
   req_sender_auth,
   user_membership_checker,
-  employee_feature_checker("employee-management", "manage-employee", "read"),
+  readable_with("task-management/assign-task-to-employees", employee_feature_checker("employee-management", "manage-employee", "read")),
   get_all_users_controller,
 );
 
@@ -77,7 +78,7 @@ router.patch(
     "manage-roles",
     "update",
   ),
-  update_user_role_controller,
+  assign_user_role_controller,
 );
 
 // Update User name or email or phone or password Route :: It Will Be Used By Admin Only
@@ -194,11 +195,8 @@ router.post(
   "/update-attendance-query-status",
   user_validation_middleware,
   req_sender_auth,
-  employee_feature_checker(
-    "company-holiday-management",
-    "manage-attendances",
-    "update",
-  ),
+  user_membership_checker,
+  // the controller allows HR, or the lead of the employee's team
   updateAttendanceQueryStatusController,
 );
 /** Approve or reject a pending leave request (admin, HR, manager). */

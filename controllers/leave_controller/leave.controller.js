@@ -1,31 +1,9 @@
 import { pool } from "../../db/connect.js";
 import { isEmployeeExists } from "../../helper/employee_checker.js";
+import { getReviewerOptions, pickReviewers } from "../../services/leave/leavePeople.js";
+import { UNPAID_LEAVE_TYPE_NAME, isUnpaidLeaveType, isUnpaidLeaveTypeId } from "../../services/leave/leaveBalance.js";
 
-const VALID_LEAVE_DURATIONS = ["short_leave", "half_day", "full_day"];
-const VALID_APPROVAL_ROLES = ["reporting_manager", "hr", "admin"];
-const DELETABLE_LEAVE_STATUSES = ["pending", "rejected"];
-const SHORT_LEAVE_MIN_TIME = "09:00:00";
-const SHORT_LEAVE_MAX_TIME = "18:00:00";
-const UNPAID_LEAVE_TYPE_ID = 0;
-const UNPAID_LEAVE_TYPE_NAME = "Unpaid Leave";
-
-function isUnpaidLeaveTypeId(leave_type_id) {
-  return Number(leave_type_id) === UNPAID_LEAVE_TYPE_ID;
-}
-
-async function isUnpaidLeaveType(connection, leave_type_id, org_id) {
-  if (isUnpaidLeaveTypeId(leave_type_id)) {
-    return true;
-  }
-
-  const [rows] = await connection.query(
-    `SELECT id FROM leave_types
-     WHERE id = ? AND org_id = ? AND LOWER(leave_type_name) = LOWER(?)
-     LIMIT 1`,
-    [leave_type_id, org_id, UNPAID_LEAVE_TYPE_NAME],
-  );
-  return rows.length > 0;
-}
+const VALID_LEAVE_DURATIONS = ["half_day", "full_day"];
 
 async function resolveLeaveTypeIdForStorage(connection, leave_type_id, org_id) {
   if (!isUnpaidLeaveTypeId(leave_type_id)) {
@@ -69,17 +47,8 @@ function calculateCalendarDays(start_date, end_date) {
   return Math.floor(diffMs / (1000 * 60 * 60 * 24)) + 1;
 }
 
-function parseTimeToMinutes(timeStr) {
-  const [hours, minutes] = timeStr.split(":").map(Number);
-  return hours * 60 + minutes;
-}
-
-function isTimeWithinRange(timeStr, minTime, maxTime) {
-  return (
-    parseTimeToMinutes(timeStr) >= parseTimeToMinutes(minTime) &&
-    parseTimeToMinutes(timeStr) <= parseTimeToMinutes(maxTime)
-  );
-}
+/** "YYYY-MM-DD" from a request string or a database date. */
+const toYmd = (v) => (v instanceof Date ? v.toLocaleDateString("en-CA") : String(v).slice(0, 10));
 
 async function validate_leave_type_and_employee_leave_balance(
   connection,
@@ -87,6 +56,7 @@ async function validate_leave_type_and_employee_leave_balance(
   org_id,
   user_id,
   leave_days,
+  end_date,
 ) {
   if (await isUnpaidLeaveType(connection, leave_type_id, org_id)) {
     return {
@@ -104,11 +74,14 @@ async function validate_leave_type_and_employee_leave_balance(
   }
 
   const [leave_balance] = await connection.query(
-    "SELECT remaining_leaves FROM employee_leave_balance WHERE user_id = ? AND org_id = ? AND leave_type_id = ?",
+    "SELECT remaining_leaves, DATE_FORMAT(valid_to, '%Y-%m-%d') AS valid_to FROM employee_leave_balance WHERE user_id = ? AND org_id = ? AND leave_type_id = ?",
     [user_id, org_id, leave_type_id],
   );
   if (leave_balance.length === 0) {
     return { success: false, message: "Employee leave balance not found" };
+  }
+  if (leave_balance[0].valid_to && toYmd(end_date) > leave_balance[0].valid_to) {
+    return { success: false, message: `Your current leaves are valid until ${leave_balance[0].valid_to}. Choose an earlier date.` };
   }
   if (Number(leave_balance[0].remaining_leaves) < Number(leave_days)) {
     return { success: false, message: "Employee leave balance is not enough" };
@@ -118,114 +91,6 @@ async function validate_leave_type_and_employee_leave_balance(
     success: true,
     message: "Leave type and employee leave balance is valid",
   };
-}
-
-async function deductEmployeeLeaveBalances(
-  connection,
-  { org_id, user_id, leave_type_id, leave_days },
-) {
-  if (await isUnpaidLeaveType(connection, leave_type_id, org_id)) {
-    return { success: true, skipped: true };
-  }
-
-  const days = Number(leave_days);
-  if (!Number.isFinite(days) || days <= 0) {
-    return {
-      success: false,
-      message: "Invalid leave days for balance deduction",
-    };
-  }
-
-  const [employeeBalanceRows] = await connection.query(
-    `SELECT remaining_leaves, used_leaves
-     FROM employee_leave_balance
-     WHERE org_id = ? AND leave_type_id = ? AND user_id = ?
-     LIMIT 1`,
-    [org_id, leave_type_id, user_id],
-  );
-
-  if (employeeBalanceRows.length === 0) {
-    return { success: false, message: "Employee leave balance not found" };
-  }
-
-  const remainingLeaves = Number(employeeBalanceRows[0].remaining_leaves);
-  const usedLeaves = Number(employeeBalanceRows[0].used_leaves);
-
-  if (remainingLeaves < days) {
-    return { success: false, message: "Insufficient leave balance" };
-  }
-
-  const [updateEmployeeBalance] = await connection.query(
-    `UPDATE employee_leave_balance
-     SET remaining_leaves = ?, used_leaves = ?
-     WHERE org_id = ? AND leave_type_id = ? AND user_id = ?
-       AND remaining_leaves >= ?`,
-    [
-      remainingLeaves - days,
-      usedLeaves + days,
-      org_id,
-      leave_type_id,
-      user_id,
-      days,
-    ],
-  );
-
-  if (!updateEmployeeBalance.affectedRows) {
-    return {
-      success: false,
-      message: "Failed to deduct employee leave balance",
-    };
-  }
-
-  const year = new Date().getFullYear();
-  const month = new Date().getMonth() + 1;
-
-  const [monthlyBalanceRows] = await connection.query(
-    `SELECT used_leaves, remaining_leaves
-     FROM leave_balance
-     WHERE org_id = ? AND user_id = ? AND year = ? AND month = ?
-     LIMIT 1`,
-    [org_id, user_id, year, month],
-  );
-
-  if (monthlyBalanceRows.length === 0) {
-    return {
-      success: false,
-      message: "Monthly leave balance record not found",
-    };
-  }
-
-  const monthlyRemaining = Number(monthlyBalanceRows[0].remaining_leaves);
-  const monthlyUsed = Number(monthlyBalanceRows[0].used_leaves);
-
-  if (monthlyRemaining < days) {
-    return { success: false, message: "Insufficient monthly leave balance" };
-  }
-
-  const [updateMonthlyBalance] = await connection.query(
-    `UPDATE leave_balance
-     SET used_leaves = ?, remaining_leaves = ?, last_leave_update = CURDATE()
-     WHERE org_id = ? AND user_id = ? AND year = ? AND month = ?
-       AND remaining_leaves >= ?`,
-    [
-      monthlyUsed + days,
-      monthlyRemaining - days,
-      org_id,
-      user_id,
-      year,
-      month,
-      days,
-    ],
-  );
-
-  if (!updateMonthlyBalance.affectedRows) {
-    return {
-      success: false,
-      message: "Failed to deduct monthly leave balance",
-    };
-  }
-
-  return { success: true };
 }
 
 function validateLeaveQuery(query) {
@@ -265,32 +130,6 @@ function validateLeaveQuery(query) {
   }
 
   const parsedLeaveDays = Number(leave_days);
-
-  if (leave_duration === "short_leave") {
-    if (!timing) {
-      return { success: false, message: "Timing is required for short leave" };
-    }
-    if (
-      !isTimeWithinRange(timing, SHORT_LEAVE_MIN_TIME, SHORT_LEAVE_MAX_TIME)
-    ) {
-      return {
-        success: false,
-        message: "Timing must be between 09:00:00 and 18:00:00",
-      };
-    }
-    if (start_date !== end_date) {
-      return {
-        success: false,
-        message: "Short leave must be for a single day",
-      };
-    }
-    if (parsedLeaveDays > 1) {
-      return {
-        success: false,
-        message: "Leave days must not exceed 1 for short leave",
-      };
-    }
-  }
 
   if (leave_duration === "half_day") {
     if (!session_info) {
@@ -332,36 +171,9 @@ function validateLeaveQuery(query) {
   return { success: true, parsedLeaveDays };
 }
 
-function validateLeaveReviewer(reviewer) {
-  const reviewer_id =
-    typeof reviewer === "object" ? reviewer.reviewer_id : reviewer;
-  const approval_role =
-    typeof reviewer === "object" ? reviewer.approval_role : undefined;
-  const approval_role_id =
-    typeof reviewer === "object" ? reviewer.approval_role_id : undefined;
-
-  if (!reviewer_id) {
-    return { success: false, message: "Reviewer ID is required" };
-  }
-  if (!approval_role || !VALID_APPROVAL_ROLES.includes(approval_role)) {
-    return {
-      success: false,
-      message: "Approval role must be reporting_manager, hr, or admin",
-    };
-  }
-  if (!approval_role_id) {
-    return { success: false, message: "Approval role ID is required" };
-  }
-
-  return { success: true, reviewer_id, approval_role, approval_role_id };
-}
-
 function formatDateValue(value) {
   if (!value) return value;
-  if (value instanceof Date) {
-    return value.toISOString().slice(0, 10);
-  }
-  return String(value).slice(0, 10);
+  return toYmd(value); // local date: going through UTC would show India's dates one day early
 }
 
 function normalizeLeaveByDuration(leave) {
@@ -372,8 +184,6 @@ function normalizeLeaveByDuration(leave) {
     normalized.timing = null;
   } else if (normalized.leave_duration === "half_day") {
     normalized.timing = null;
-  } else if (normalized.leave_duration === "short_leave") {
-    normalized.session_info = null;
   }
 
   return normalized;
@@ -431,6 +241,14 @@ function hasLeaveFieldUpdates(updates) {
   return leaveFields.some((field) => updates[field] !== undefined);
 }
 
+const REVIEWER_MESSAGE =
+  "Employees can send leave to their reporting manager or HR, managers to HR or admin, HR to the HR department's manager, and the HR manager to admin only";
+
+async function isUnderReview(connection, leaveId) {
+  const [rows] = await connection.query("SELECT id FROM leave_reviewer WHERE leave_query_id = ? AND query_status <> 'pending' LIMIT 1", [leaveId]);
+  return rows.length > 0;
+}
+
 export const createLeave = async (req, res) => {
   let connection;
   try {
@@ -456,26 +274,10 @@ export const createLeave = async (req, res) => {
       return res.status(400).json({ message: "Leave reviewer is required" });
     }
 
-    const validatedReviewers = [];
-    for (const reviewer of leave_reviewer) {
-      const reviewerValidation = validateLeaveReviewer(reviewer);
-      if (!reviewerValidation.success) {
-        await connection.rollback();
-        return res.status(400).json({ message: reviewerValidation.message });
-      }
-
-      if (
-        !(await isEmployeeExists(
-          connection,
-          reviewerValidation.reviewer_id,
-          org_id,
-        ))
-      ) {
-        await connection.rollback();
-        return res.status(404).json({ message: "Reviewer not found" });
-      }
-
-      validatedReviewers.push(reviewerValidation);
+    const validatedReviewers = await pickReviewers(connection, user_id, org_id, leave_reviewer);
+    if (validatedReviewers.includes(null)) {
+      await connection.rollback();
+      return res.status(400).json({ message: REVIEWER_MESSAGE });
     }
 
     const createdLeaveIds = [];
@@ -507,6 +309,7 @@ export const createLeave = async (req, res) => {
             org_id,
             user_id,
             fieldValidation.parsedLeaveDays,
+            end_date || start_date,
           );
       if (!balanceValidation.success) {
         await connection.rollback();
@@ -596,7 +399,7 @@ export const updateLeave = async (req, res) => {
       `SELECT id, user_id, org_id, team_id, leave_type_id, leave_duration,
               start_date, end_date, leave_days, session_info, timing, reason, leave_status
        FROM employee_leave
-       WHERE id = ? AND user_id = ? AND org_id = ?`,
+       WHERE id = ? AND user_id = ? AND org_id = ? FOR UPDATE`,
       [id, user_id, org_id],
     );
 
@@ -612,6 +415,11 @@ export const updateLeave = async (req, res) => {
       return res.status(400).json({
         message: "Only pending leave requests can be updated",
       });
+    }
+
+    if (await isUnderReview(connection, id)) {
+      await connection.rollback();
+      return res.status(400).json({ message: "An approver has already acted on this request, so it can no longer be changed" });
     }
 
     const hasReviewerUpdates =
@@ -652,6 +460,7 @@ export const updateLeave = async (req, res) => {
                 org_id,
                 user_id,
                 fieldValidation.parsedLeaveDays,
+                mergedLeave.end_date || mergedLeave.start_date,
               );
         if (!balanceValidation.success) {
           await connection.rollback();
@@ -706,6 +515,12 @@ export const updateLeave = async (req, res) => {
     const addedReviewerIds = [];
 
     if (hasReviewerUpdates) {
+      const validated = await pickReviewers(connection, user_id, org_id, leave_reviewer);
+      if (validated.includes(null)) {
+        await connection.rollback();
+        return res.status(400).json({ message: REVIEWER_MESSAGE });
+      }
+
       const [existingReviewers] = await connection.query(
         "SELECT reviewer_id FROM leave_reviewer WHERE leave_query_id = ?",
         [id],
@@ -714,29 +529,12 @@ export const updateLeave = async (req, res) => {
         existingReviewers.map((row) => row.reviewer_id),
       );
 
-      for (const reviewer of leave_reviewer) {
-        const reviewerValidation = validateLeaveReviewer(reviewer);
-        if (!reviewerValidation.success) {
-          await connection.rollback();
-          return res.status(400).json({ message: reviewerValidation.message });
-        }
-
+      for (const reviewerValidation of validated) {
         if (existingReviewerIds.has(reviewerValidation.reviewer_id)) {
           await connection.rollback();
           return res.status(400).json({
             message: `Reviewer ${reviewerValidation.reviewer_id} is already assigned to this leave`,
           });
-        }
-
-        if (
-          !(await isEmployeeExists(
-            connection,
-            reviewerValidation.reviewer_id,
-            org_id,
-          ))
-        ) {
-          await connection.rollback();
-          return res.status(404).json({ message: "Reviewer not found" });
         }
 
         await connection.query(
@@ -793,7 +591,7 @@ export const deleteLeave = async (req, res) => {
     const [existingRows] = await connection.query(
       `SELECT id, leave_status
        FROM employee_leave
-       WHERE id = ? AND user_id = ? AND org_id = ?`,
+       WHERE id = ? AND user_id = ? AND org_id = ? FOR UPDATE`,
       [id, user_id, org_id],
     );
 
@@ -802,20 +600,15 @@ export const deleteLeave = async (req, res) => {
       return res.status(404).json({ message: "Leave not found" });
     }
 
-    const { leave_status } = existingRows[0];
-
-    if (leave_status === "approved") {
+    // decided requests stay as history for HR
+    if (existingRows[0].leave_status !== "pending") {
       await connection.rollback();
-      return res.status(400).json({
-        message: "Approved leave requests cannot be deleted",
-      });
+      return res.status(400).json({ message: "Only pending leave requests can be deleted" });
     }
 
-    if (!DELETABLE_LEAVE_STATUSES.includes(leave_status)) {
+    if (await isUnderReview(connection, id)) {
       await connection.rollback();
-      return res.status(400).json({
-        message: "Only pending or rejected leave requests can be deleted",
-      });
+      return res.status(400).json({ message: "An approver has already acted on this request, so it can no longer be changed" });
     }
 
     await connection.query(
@@ -825,8 +618,8 @@ export const deleteLeave = async (req, res) => {
 
     const [deleteResult] = await connection.query(
       `DELETE FROM employee_leave
-       WHERE id = ? AND user_id = ? AND org_id = ? AND leave_status IN (?, ?)`,
-      [id, user_id, org_id, "pending", "rejected"],
+       WHERE id = ? AND user_id = ? AND org_id = ? AND leave_status = 'pending'`,
+      [id, user_id, org_id],
     );
 
     if (!deleteResult.affectedRows) {
@@ -864,6 +657,7 @@ function mapReviewerRow(reviewer) {
     approval_role: reviewer.approval_role,
     approval_role_id: reviewer.approval_role_id,
     review_comment: reviewer.review_comment ?? null,
+    reviewed_at: reviewer.reviewed_at ?? null,
     reviewer_name: reviewer.reviewer_name,
     reviewer_code: reviewer.reviewer_code ?? null,
     reviewer_email: reviewer.reviewer_email,
@@ -982,6 +776,7 @@ export const get_my_all_leaves = async (req, res) => {
         lr.approval_role,
         lr.approval_role_id,
         lr.review_comment,
+        lr.reviewed_at,
         reviewer.user_name AS reviewer_name,
         reviewer.user_email AS reviewer_email,
         rom.emp_code AS reviewer_code,
@@ -1022,137 +817,6 @@ export const get_my_all_leaves = async (req, res) => {
   }
 };
 
-function pushUniqueReviewer(reviewers, seen, reviewer) {
-  const key = `${reviewer.reviewer_id}-${reviewer.approval_role}`;
-  if (seen.has(key)) return;
-  seen.add(key);
-  reviewers.push(reviewer);
-}
-
-async function fetchOrgHrAndAdminReviewers(connection, org_id) {
-  const reviewers = [];
-  const seen = new Set();
-
-  const [adminRows] = await connection.query(
-    `SELECT
-      admin_user.id AS reviewer_id,
-      admin_user.user_name AS reviewer_name,
-      admin_user.user_email AS reviewer_email,
-      om.emp_code AS reviewer_emp_code,
-      aur.role_id AS approval_role_id
-    FROM apt_organizations org
-    INNER JOIN apt_users admin_user ON admin_user.id = org.owner_id
-    INNER JOIN apt_org_members om
-      ON om.user_id = admin_user.id AND om.org_id = org.id AND om.is_active = 1
-    INNER JOIN apt_user_roles aur
-      ON aur.user_id = admin_user.id AND aur.org_id = org.id
-    INNER JOIN apt_roles ar
-      ON ar.id = aur.role_id AND ar.org_id = org.id AND ar.role_name = 'admin'
-    WHERE org.id = ?`,
-    [org_id],
-  );
-
-  for (const row of adminRows) {
-    pushUniqueReviewer(reviewers, seen, {
-      reviewer_id: row.reviewer_id,
-      reviewer_name: row.reviewer_name,
-      reviewer_email: row.reviewer_email,
-      reviewer_emp_code: row.reviewer_emp_code ?? null,
-      approval_role: "admin",
-      approval_role_id: row.approval_role_id,
-      team_id: null,
-      team_name: null,
-    });
-  }
-
-  const [hrRows] = await connection.query(
-    `SELECT
-      hr_user.id AS reviewer_id,
-      hr_user.user_name AS reviewer_name,
-      hr_user.user_email AS reviewer_email,
-      om.emp_code AS reviewer_emp_code,
-      aur.role_id AS approval_role_id
-    FROM apt_user_roles aur
-    INNER JOIN apt_roles ar
-      ON ar.id = aur.role_id AND ar.org_id = aur.org_id AND ar.role_name = 'hr'
-    INNER JOIN apt_users hr_user ON hr_user.id = aur.user_id
-    INNER JOIN apt_org_members om
-      ON om.user_id = hr_user.id AND om.org_id = aur.org_id AND om.is_active = 1
-    WHERE aur.org_id = ?`,
-    [org_id],
-  );
-
-  for (const row of hrRows) {
-    pushUniqueReviewer(reviewers, seen, {
-      reviewer_id: row.reviewer_id,
-      reviewer_name: row.reviewer_name,
-      reviewer_email: row.reviewer_email,
-      reviewer_emp_code: row.reviewer_emp_code ?? null,
-      approval_role: "hr",
-      approval_role_id: row.approval_role_id,
-      team_id: null,
-      team_name: null,
-    });
-  }
-
-  return reviewers;
-}
-
-async function insertLeaveReviewersIfMissing(connection, leaveId, reviewers) {
-  for (const reviewer of reviewers) {
-    const [existing] = await connection.query(
-      `SELECT id
-       FROM leave_reviewer
-       WHERE leave_query_id = ? AND reviewer_id = ? AND approval_role = ?
-       LIMIT 1`,
-      [leaveId, reviewer.reviewer_id, reviewer.approval_role],
-    );
-    if (existing.length > 0) continue;
-
-    await connection.query(
-      `INSERT INTO leave_reviewer
-        (leave_query_id, reviewer_id, approval_role, approval_role_id)
-       VALUES (?, ?, ?, ?)`,
-      [
-        leaveId,
-        reviewer.reviewer_id,
-        reviewer.approval_role,
-        reviewer.approval_role_id,
-      ],
-    );
-  }
-}
-
-async function assertHrAdminCanReview(connection, leaveId) {
-  const [rmRows] = await connection.query(
-    `SELECT query_status
-     FROM leave_reviewer
-     WHERE leave_query_id = ? AND approval_role = 'reporting_manager'
-     LIMIT 1`,
-    [leaveId],
-  );
-
-  if (rmRows.length === 0) {
-    return { success: true };
-  }
-
-  const rmStatus = rmRows[0].query_status;
-  if (rmStatus === "pending") {
-    return {
-      success: false,
-      message: "Reporting manager approval is required before HR or admin review",
-    };
-  }
-  if (rmStatus === "rejected") {
-    return {
-      success: false,
-      message: "Leave was rejected by the reporting manager",
-    };
-  }
-
-  return { success: true };
-}
-
 function mapReviewerLeaveRow(leave, employeeInfo, reviewers, myReview) {
   return {
     ...mapLeaveRow(leave, employeeInfo, reviewers),
@@ -1172,137 +836,11 @@ export const get_leave_reviewers = async (req, res) => {
 
     const { user_id } = req.user;
     const org_id = req.org_id;
-    const { team_id: teamIdQuery, scope } = req.query;
 
     if (!(await isEmployeeExists(connection, user_id, org_id))) {
       return res.status(404).json({ message: "Employee not found" });
     }
-
-    if (scope === "hr_admin") {
-      const reviewers = await fetchOrgHrAndAdminReviewers(connection, org_id);
-      return res.status(200).json({ result: reviewers });
-    }
-
-    const [[employeeRole]] = await connection.query(
-      `SELECT id AS approval_role_id
-       FROM apt_roles
-       WHERE org_id = ? AND role_name = 'employee'
-       LIMIT 1`,
-      [org_id],
-    );
-    const fallbackRoleId = employeeRole?.approval_role_id ?? null;
-
-    const reviewers = [];
-    const seen = new Set();
-
-    const [adminRows] = await connection.query(
-      `SELECT
-        admin_user.id AS reviewer_id,
-        admin_user.user_name AS reviewer_name,
-        admin_user.user_email AS reviewer_email,
-        om.emp_code AS reviewer_emp_code,
-        aur.role_id AS approval_role_id
-      FROM apt_organizations org
-      INNER JOIN apt_users admin_user ON admin_user.id = org.owner_id
-      INNER JOIN apt_org_members om
-        ON om.user_id = admin_user.id AND om.org_id = org.id AND om.is_active = 1
-      INNER JOIN apt_user_roles aur
-        ON aur.user_id = admin_user.id AND aur.org_id = org.id
-      INNER JOIN apt_roles ar
-        ON ar.id = aur.role_id AND ar.org_id = org.id AND ar.role_name = 'admin'
-      WHERE org.id = ?`,
-      [org_id],
-    );
-
-    for (const row of adminRows) {
-      pushUniqueReviewer(reviewers, seen, {
-        reviewer_id: row.reviewer_id,
-        reviewer_name: row.reviewer_name,
-        reviewer_email: row.reviewer_email,
-        reviewer_emp_code: row.reviewer_emp_code ?? null,
-        approval_role: "admin",
-        approval_role_id: row.approval_role_id,
-        team_id: null,
-        team_name: null,
-      });
-    }
-
-    const [hrRows] = await connection.query(
-      `SELECT
-        hr_user.id AS reviewer_id,
-        hr_user.user_name AS reviewer_name,
-        hr_user.user_email AS reviewer_email,
-        om.emp_code AS reviewer_emp_code,
-        aur.role_id AS approval_role_id
-      FROM apt_user_roles aur
-      INNER JOIN apt_roles ar
-        ON ar.id = aur.role_id AND ar.org_id = aur.org_id AND ar.role_name = 'hr'
-      INNER JOIN apt_users hr_user ON hr_user.id = aur.user_id
-      INNER JOIN apt_org_members om
-        ON om.user_id = hr_user.id AND om.org_id = aur.org_id AND om.is_active = 1
-      WHERE aur.org_id = ?`,
-      [org_id],
-    );
-
-    for (const row of hrRows) {
-      pushUniqueReviewer(reviewers, seen, {
-        reviewer_id: row.reviewer_id,
-        reviewer_name: row.reviewer_name,
-        reviewer_email: row.reviewer_email,
-        reviewer_emp_code: row.reviewer_emp_code ?? null,
-        approval_role: "hr",
-        approval_role_id: row.approval_role_id,
-        team_id: null,
-        team_name: null,
-      });
-    }
-
-    const reportingManagerParams = [user_id, org_id];
-    let reportingManagerFilter = "";
-    if (teamIdQuery && !Number.isNaN(Number(teamIdQuery))) {
-      reportingManagerFilter = " AND ot.id = ?";
-      reportingManagerParams.push(Number(teamIdQuery));
-    }
-
-    const [reportingManagerRows] = await connection.query(
-      `SELECT DISTINCT
-        team_leader.id AS reviewer_id,
-        team_leader.user_name AS reviewer_name,
-        team_leader.user_email AS reviewer_email,
-        rom.emp_code AS reviewer_emp_code,
-        COALESCE(tl_aur.role_id, ?) AS approval_role_id,
-        ot.id AS team_id,
-        ot.team_name
-      FROM team_members tm
-      INNER JOIN org_teams ot
-        ON ot.id = tm.team_id AND ot.org_id = tm.org_id
-      INNER JOIN apt_users team_leader
-        ON team_leader.id = ot.admin_id
-      INNER JOIN apt_org_members rom
-        ON rom.user_id = team_leader.id AND rom.org_id = tm.org_id AND rom.is_active = 1
-      LEFT JOIN apt_user_roles tl_aur
-        ON tl_aur.user_id = team_leader.id AND tl_aur.org_id = tm.org_id
-      WHERE tm.user_id = ?
-        AND tm.org_id = ?
-        AND tm.leave_date IS NULL
-        ${reportingManagerFilter}`,
-      [fallbackRoleId, ...reportingManagerParams],
-    );
-
-    for (const row of reportingManagerRows) {
-      if (!row.approval_role_id) continue;
-      pushUniqueReviewer(reviewers, seen, {
-        reviewer_id: row.reviewer_id,
-        reviewer_name: row.reviewer_name,
-        reviewer_email: row.reviewer_email,
-        reviewer_emp_code: row.reviewer_emp_code ?? null,
-        approval_role: "reporting_manager",
-        approval_role_id: row.approval_role_id,
-        team_id: row.team_id,
-        team_name: row.team_name,
-      });
-    }
-
+    const reviewers = await getReviewerOptions(connection, user_id, org_id, Number(req.query.team_id) || null);
     return res.status(200).json({ result: reviewers });
   } catch (error) {
     return res.status(500).json({ message: error.message });
@@ -1393,6 +931,7 @@ export const get_single_leave = async (req, res) => {
         lr.approval_role,
         lr.approval_role_id,
         lr.review_comment,
+        lr.reviewed_at,
         reviewer.user_name AS reviewer_name,
         reviewer.user_email AS reviewer_email,
         rom.emp_code AS reviewer_code,
@@ -1465,10 +1004,15 @@ export const get_leaves_where_i_am_reviewer = async (req, res) => {
     }
     if (
       myQueryStatusQuery &&
-      ["pending", "approved", "rejected"].includes(myQueryStatusQuery)
+      ["pending", "approved", "rejected", "forwarded"].includes(myQueryStatusQuery)
     ) {
       leaveFilters.push("lr.query_status = ?");
       leaveParams.push(myQueryStatusQuery);
+      // waiting for me: nobody has decided yet, and nobody at or above my level has passed it on
+      if (myQueryStatusQuery === "pending") {
+        leaveFilters.push(`el.leave_status = 'pending' AND NOT EXISTS (
+          SELECT 1 FROM leave_reviewer up WHERE up.leave_query_id = el.id AND up.query_status <> 'pending' AND up.approval_role + 0 >= lr.approval_role + 0)`);
+      }
     }
     if (userNameQuery && String(userNameQuery).trim()) {
       leaveFilters.push("emp.user_name = ?");
@@ -1552,6 +1096,7 @@ export const get_leaves_where_i_am_reviewer = async (req, res) => {
         lr.approval_role,
         lr.approval_role_id,
         lr.review_comment,
+        lr.reviewed_at,
         reviewer.user_name AS reviewer_name,
         reviewer.user_email AS reviewer_email,
         rom.emp_code AS reviewer_code,
@@ -1606,262 +1151,6 @@ export const get_leaves_where_i_am_reviewer = async (req, res) => {
 
     return res.status(200).json({ result });
   } catch (error) {
-    return res.status(500).json({ message: error.message });
-  } finally {
-    if (connection) connection.release();
-  }
-};
-
-export const perform_leave_review = async (req, res) => {
-  let connection;
-  try {
-    connection = await pool.promise().getConnection();
-    await connection.beginTransaction();
-
-    const { user_id } = req.user;
-    const org_id = req.org_id;
-    const { leave_id, action, review_comment } = req.body;
-
-    if (!leave_id || Number.isNaN(Number(leave_id))) {
-      await connection.rollback();
-      return res.status(400).json({ message: "Valid leave ID is required" });
-    }
-
-    if (!action || !["approved", "rejected"].includes(action)) {
-      await connection.rollback();
-      return res.status(400).json({
-        message: "Action must be approved or rejected",
-      });
-    }
-
-    if (!(await isEmployeeExists(connection, user_id, org_id))) {
-      await connection.rollback();
-      return res.status(404).json({ message: "Employee not found" });
-    }
-
-    const [leaveRows] = await connection.query(
-      `SELECT id, leave_status, user_id, leave_type_id, leave_days
-       FROM employee_leave
-       WHERE id = ? AND org_id = ?
-       LIMIT 1`,
-      [leave_id, org_id],
-    );
-
-    if (leaveRows.length === 0) {
-      await connection.rollback();
-      return res.status(404).json({ message: "Leave not found" });
-    }
-
-    const leave = leaveRows[0];
-
-    const [myReviewerRows] = await connection.query(
-      `SELECT id, approval_role, query_status
-       FROM leave_reviewer
-       WHERE leave_query_id = ? AND reviewer_id = ?
-       LIMIT 1`,
-      [leave_id, user_id],
-    );
-
-    if (myReviewerRows.length === 0) {
-      await connection.rollback();
-      return res.status(403).json({ message: "You are not a reviewer for this leave" });
-    }
-
-    const myReviewer = myReviewerRows[0];
-
-    if (
-      leave.leave_status !== "pending" &&
-      (myReviewer.approval_role === "hr" || myReviewer.approval_role === "admin")
-    ) {
-      await connection.rollback();
-      return res.status(400).json({
-        message: "This leave request is no longer pending review",
-      });
-    }
-
-    if (myReviewer.query_status !== "pending") {
-      await connection.rollback();
-      return res.status(400).json({
-        message: "You have already reviewed this leave request",
-      });
-    }
-
-    const commentValue = review_comment ? String(review_comment).trim() : null;
-
-    if (myReviewer.approval_role === "reporting_manager") {
-      await connection.query(
-        `UPDATE leave_reviewer
-         SET query_status = ?, review_comment = ?
-         WHERE id = ?`,
-        [action, commentValue, myReviewer.id],
-      );
-
-      if (action === "approved") {
-        const hrAdminReviewers = await fetchOrgHrAndAdminReviewers(
-          connection,
-          org_id,
-        );
-        await insertLeaveReviewersIfMissing(
-          connection,
-          leave_id,
-          hrAdminReviewers,
-        );
-      }
-    } else if (
-      myReviewer.approval_role === "hr" ||
-      myReviewer.approval_role === "admin"
-    ) {
-      const canReview = await assertHrAdminCanReview(connection, leave_id);
-      if (!canReview.success) {
-        await connection.rollback();
-        return res.status(400).json({ message: canReview.message });
-      }
-
-      if (action === "approved") {
-        const deduction = await deductEmployeeLeaveBalances(connection, {
-          org_id,
-          user_id: leave.user_id,
-          leave_type_id: leave.leave_type_id,
-          leave_days: leave.leave_days,
-        });
-
-        if (!deduction.success) {
-          await connection.rollback();
-          return res.status(400).json({ message: deduction.message });
-        }
-      }
-
-      await connection.query(
-        `UPDATE leave_reviewer
-         SET query_status = ?, review_comment = ?
-         WHERE id = ?`,
-        [action, commentValue, myReviewer.id],
-      );
-
-      await connection.query(
-        `UPDATE employee_leave
-         SET leave_status = ?
-         WHERE id = ? AND org_id = ?`,
-        [action, leave_id, org_id],
-      );
-    } else {
-      await connection.rollback();
-      return res.status(400).json({ message: "Invalid reviewer role" });
-    }
-
-    await connection.commit();
-
-    const [updatedLeaveRows] = await connection.query(
-      `SELECT
-        el.id,
-        el.user_id,
-        el.org_id,
-        el.team_id,
-        ot.team_name,
-        ot.admin_id AS team_leader_id,
-        team_leader.user_name AS team_leader_name,
-        el.leave_type_id,
-        COALESCE(lt.leave_type_name, 'Unpaid Leave') AS leave_type_name,
-        el.leave_duration,
-        el.start_date,
-        el.end_date,
-        el.leave_days,
-        el.session_info,
-        el.timing,
-        el.reason,
-        el.leave_status,
-        el.created_at,
-        el.updated_at
-      FROM employee_leave el
-      LEFT JOIN org_teams ot
-        ON ot.id = el.team_id AND ot.org_id = el.org_id
-      LEFT JOIN apt_users team_leader
-        ON team_leader.id = ot.admin_id
-      LEFT JOIN leave_types lt
-        ON lt.id = el.leave_type_id AND lt.org_id = el.org_id
-      WHERE el.id = ? AND el.org_id = ?
-      LIMIT 1`,
-      [leave_id, org_id],
-    );
-
-    const [employeeRows] = await connection.query(
-      `SELECT
-        emp.user_name AS employee_name,
-        emp.user_email AS employee_email,
-        om.emp_code AS employee_code,
-        om.emp_code AS emp_code,
-        ar.role_name AS employee_role_name
-      FROM apt_users emp
-      INNER JOIN apt_org_members om
-        ON om.user_id = emp.id AND om.org_id = ? AND om.is_active = 1
-      LEFT JOIN apt_user_roles aur
-        ON aur.user_id = emp.id AND aur.org_id = ?
-      LEFT JOIN apt_roles ar
-        ON ar.id = aur.role_id AND ar.org_id = ?
-      WHERE emp.id = ?
-      LIMIT 1`,
-      [org_id, org_id, org_id, updatedLeaveRows[0].user_id],
-    );
-
-    const [reviewerRows] = await connection.query(
-      `SELECT
-        lr.id,
-        lr.reviewer_id,
-        lr.leave_query_id,
-        lr.query_status,
-        lr.approval_role,
-        lr.approval_role_id,
-        lr.review_comment,
-        reviewer.user_name AS reviewer_name,
-        reviewer.user_email AS reviewer_email,
-        rom.emp_code AS reviewer_code,
-        rom.emp_code AS reviewer_emp_code,
-        rr.role_name AS reviewer_role_name
-      FROM leave_reviewer lr
-      INNER JOIN apt_users reviewer
-        ON reviewer.id = lr.reviewer_id
-      LEFT JOIN apt_org_members rom
-        ON rom.user_id = lr.reviewer_id AND rom.org_id = ?
-      LEFT JOIN apt_user_roles rur
-        ON rur.user_id = lr.reviewer_id AND rur.org_id = ?
-      LEFT JOIN apt_roles rr
-        ON rr.id = rur.role_id AND rr.org_id = ?
-      WHERE lr.leave_query_id = ?
-      ORDER BY lr.created_at ASC`,
-      [org_id, org_id, org_id, leave_id],
-    );
-
-    const [myReviewAfter] = await connection.query(
-      `SELECT
-        lr.id,
-        lr.approval_role,
-        lr.query_status,
-        lr.review_comment,
-        ar.role_name AS designation_name
-      FROM leave_reviewer lr
-      LEFT JOIN apt_roles ar
-        ON ar.id = lr.approval_role_id AND ar.org_id = ?
-      WHERE lr.leave_query_id = ? AND lr.reviewer_id = ?
-      LIMIT 1`,
-      [org_id, leave_id, user_id],
-    );
-
-    const result = mapReviewerLeaveRow(
-      updatedLeaveRows[0],
-      employeeRows[0] ?? {},
-      reviewerRows.map(mapReviewerRow),
-      myReviewAfter[0] ?? {},
-    );
-
-    return res.status(200).json({
-      message:
-        action === "approved"
-          ? "Leave review approved successfully"
-          : "Leave review rejected successfully",
-      result,
-    });
-  } catch (error) {
-    if (connection) await connection.rollback();
     return res.status(500).json({ message: error.message });
   } finally {
     if (connection) connection.release();

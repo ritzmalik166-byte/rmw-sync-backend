@@ -223,7 +223,7 @@ export async function processBiometricPunch(connection, orgId, mapped) {
 
       let workStatus = "absent";
       if (userWorkingMinutes >= realWorkingMinutes) workStatus = "full_day";
-      else if (userWorkingMinutes >= shortLeaveMinutes) workStatus = "short_leave";
+      else if (userWorkingMinutes >= shortLeaveMinutes) workStatus = "half_day";
       else if (userWorkingMinutes >= halfDayMinutes) workStatus = "half_day";
 
       finalStatus = `${existing.attendance_status}_${workStatus}`;

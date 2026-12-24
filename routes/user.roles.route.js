@@ -9,6 +9,7 @@ import user_validation_middleware from "../middlewares/user_validation_middlewar
 import user_authorization from "../middlewares/user_authorization.js";
 import req_sender_auth from "../middlewares/req_sender_auth.js";
 import employee_feature_checker from "../middlewares/employee_feature_checker.js";
+import readable_with from "../middlewares/readable_with.js";
 import user_membership_checker from "../middlewares/user_membership_checker.js";
 const router = Router();
 
@@ -42,7 +43,7 @@ router.post(
   req_sender_auth,
   user_membership_checker,
 
-  employee_feature_checker("employees-roles-management", "manage-roles", "read"),
+  readable_with("employee-management/employee-onboarding", employee_feature_checker("employees-roles-management", "manage-roles", "read")),
 
   get_all_user_roles_controller,
 );

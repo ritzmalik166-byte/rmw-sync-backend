@@ -5,7 +5,7 @@
  *  2. EmployeeLeaves  -> essl_employee_leave_allotments (per-employee allowed leaves per leave year)
  *  3. LeaveEntries    -> essl_leave_entries (leave applications)
  *  4. employee_leave_balance for every mapped employee and leave type, current eSSL leave year:
- *       total = EmployeeLeaves.AllowedLeaves for that year if set, else LeaveTypes.YearlyLimit
+ *       total = LEAVE_POLICY below (company rule: 6 casual leaves, no paid or sick leave)
  *       used  = approved LeaveEntries days inside the leave year
  *     Gender rule of the leave type is respected.
  *
@@ -38,6 +38,8 @@ const db = await mysql.createConnection({
   host: env("DB_HOST"), port: Number(env("DB_PORT") || 3306), user: env("DB_USER"),
   password: env("DB_PASSWORD"), database: env("DB_NAME"), multipleStatements: true, dateStrings: true,
 });
+// Company policy: only these eSSL leave types are used in the portal, with these yearly days (overrides eSSL limits).
+const LEAVE_POLICY = { "Casual Leave": 6 };
 const nz = (v) => (v == null || String(v).trim() === "" ? null : String(v).trim());
 
 await db.query(`
@@ -81,8 +83,9 @@ await db.query(
    VALUES (1, ?, ?, ?, ?, ?)`, [sm, sd, leaveYear, yFrom, yTo]);
 
 // ---- leave types
-const types = await esslSelect(`SELECT LeaveTypeId, LeaveTypeFName, LeaveTypeSName, YearlyLimit, CarryForwardLimit, Gender,
+const allTypes = await esslSelect(`SELECT LeaveTypeId, LeaveTypeFName, LeaveTypeSName, YearlyLimit, CarryForwardLimit, Gender,
   ConsiderWeeklyOff, ConsiderHoliday, MarkedAs, IsAllowNegativeBalance, Description, RecordStatus FROM LeaveTypes`);
+const types = allTypes.filter((t) => (nz(t.LeaveTypeFName) ?? "") in LEAVE_POLICY);
 for (const t of types) {
   const name = nz(t.LeaveTypeFName) ?? nz(t.LeaveTypeSName) ?? `Leave ${t.LeaveTypeId}`;
   const [[existing]] = await db.query(
@@ -102,7 +105,7 @@ for (const t of types) {
        yearly_limit=VALUES(yearly_limit), carry_forward_limit=VALUES(carry_forward_limit), gender=VALUES(gender),
        consider_weekly_off=VALUES(consider_weekly_off), consider_holiday=VALUES(consider_holiday), marked_as=VALUES(marked_as),
        allow_negative_balance=VALUES(allow_negative_balance), description=VALUES(description), record_status=VALUES(record_status)`,
-    [t.LeaveTypeId, portalId, name, nz(t.LeaveTypeSName), Number(t.YearlyLimit) || 0, Number(t.CarryForwardLimit) || 0,
+    [t.LeaveTypeId, portalId, name, nz(t.LeaveTypeSName), LEAVE_POLICY[name], Number(t.CarryForwardLimit) || 0,
       nz(t.Gender), t.ConsiderWeeklyOff ? 1 : 0, t.ConsiderHoliday ? 1 : 0, nz(t.MarkedAs),
       Number(t.IsAllowNegativeBalance) !== 0 ? 1 : 0, nz(t.Description), t.RecordStatus]);
 }
@@ -139,7 +142,7 @@ let inserted = 0, updated = 0, skippedGender = 0;
 for (const r of rows) {
   const g = String(r.lt_gender || "All").toLowerCase();
   if (!["all", "both", ""].includes(g) && g !== String(r.gender || "").toLowerCase()) { skippedGender++; continue; }
-  const total = Math.round(Number(r.allowed_leaves ?? r.yearly_limit) || 0);
+  const total = Math.round(Number(r.yearly_limit) || 0);
   const used = Math.round(Number(r.used) || 0);
   const remaining = total - used;
   const [[bal]] = await db.query(

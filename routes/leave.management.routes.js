@@ -10,6 +10,7 @@ import {
   create_employee_leave_balance_controller,
   leave_onboard_controller,
 } from "../controllers/leave.management.controller.js";
+import { assign_leave_bulk_controller, people_with_balance_controller } from "../controllers/leave.bulk.controller.js";
 import employee_feature_checker from "../middlewares/employee_feature_checker.js";
 
 const router = Router();
@@ -59,6 +60,17 @@ router.post(
 router.post("/leave-onboard", user_validation_middleware, req_sender_auth, user_membership_checker,
   employee_feature_checker("employee-management", "manage-leave-types", "create"),
   leave_onboard_controller,
+);
+
+/** Bulk assignment on the Leave Types page */
+router.get("/people-with-balance", user_validation_middleware, req_sender_auth, user_membership_checker,
+  employee_feature_checker("employee-management", "manage-leave-types", "read"),
+  people_with_balance_controller,
+);
+
+router.post("/assign-leave-bulk", user_validation_middleware, req_sender_auth, user_membership_checker,
+  employee_feature_checker("employee-management", "manage-leave-types", "create"),
+  assign_leave_bulk_controller,
 );
 
 export default router;

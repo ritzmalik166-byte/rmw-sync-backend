@@ -22,7 +22,8 @@ async function isTeamExists(
     // Check if the team exists in the database
     const [team_status] = await connection.query(
       `
-      SELECT * FROM org_teams WHERE id = ? AND org_id = ? AND admin_id = ?
+      SELECT t.id FROM org_teams t LEFT JOIN org_departments d ON d.id = t.department_id
+      WHERE t.id = ? AND t.org_id = ? AND ? IN (t.admin_id, d.manager_id)
       `,
       [team_id, org_id, reporting_manager],
     );
@@ -32,7 +33,7 @@ async function isTeamExists(
     // Check user team membership ::
     const [member_status] = await connection.query(
       `
-        SELECT *  FROM team_members WHERE user_id = ?  AND team_id = ? AND org_id = ?
+        SELECT id FROM team_members WHERE user_id = ? AND team_id = ? AND org_id = ? AND leave_date IS NULL
         `,
       [user_id, team_id, org_id],
     );

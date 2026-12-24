@@ -54,7 +54,7 @@ function deriveFinalAttendanceStatus(checkInMinutes, checkOutMinutes, workingMin
     checkOutMinutes >= ATTENDANCE_RULES.SHORT_LEAVE_FROM &&
     checkOutMinutes <= ATTENDANCE_RULES.SHORT_LEAVE_UNTIL
   ) {
-    status = pickStrongerStatus(status, "short_leave");
+    status = pickStrongerStatus(status, "half_day");
   } else if (checkOutMinutes >= ATTENDANCE_RULES.FULL_DAY_CHECKOUT_AFTER) {
     if (
       Number.isFinite(workingMinutes) &&

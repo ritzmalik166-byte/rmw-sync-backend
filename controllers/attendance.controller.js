@@ -719,7 +719,7 @@ export const markCheckOutAttendanceController = async (req, res) => {
     if (userWorkingMinutes >= realWorkingMinutes) {
       work_status = "full_day";
     } else if (userWorkingMinutes >= shortLeaveMinutes) {
-      work_status = "short_leave";
+      work_status = "half_day";
     } else if (userWorkingMinutes >= halfDayMinutes) {
       work_status = "half_day";
     } else {
@@ -811,7 +811,7 @@ export const createCompanyWorkShiftsController = async (req, res) => {
     }
 
     // 2. Check Role (admin / hr only)
-    if (user.user_role_name !== "admin" && user.user_role_name !== "hr") {
+    if (user.user_role_name !== "admin" && user.user_role_name !== "hr" && !req.feature_access) {
       return res.status(403).json({ message: "Forbidden" });
     }
 
@@ -1000,7 +1000,7 @@ export const updateCompanyShiftController = async (req, res) => {
     }
 
     // 2. Check Role (admin / hr only)
-    if (user.user_role_name !== "admin" && user.user_role_name !== "hr") {
+    if (user.user_role_name !== "admin" && user.user_role_name !== "hr" && !req.feature_access) {
       return res.status(403).json({ message: "Forbidden" });
     }
 
@@ -1160,7 +1160,7 @@ export const deleteCompanyShiftController = async (req, res) => {
     }
 
     // 2. Check Role (admin / hr only)
-    if (user.user_role_name !== "admin" && user.user_role_name !== "hr") {
+    if (user.user_role_name !== "admin" && user.user_role_name !== "hr" && !req.feature_access) {
       return res.status(403).json({ message: "Forbidden" });
     }
 
@@ -1699,7 +1699,7 @@ export const updateCompanyIPLabelController = async (req, res) => {
     // 1. Check User & Role
     if (
       !user ||
-      (user.user_role_name !== "admin" && user.user_role_name !== "hr")
+      (user.user_role_name !== "admin" && user.user_role_name !== "hr" && !req.feature_access)
     ) {
       return res.status(403).json({ message: "Forbidden" });
     }
@@ -1807,7 +1807,7 @@ export const deleteCompanyIPAddressController = async (req, res) => {
     // 1. Check User & Role
     if (
       !user ||
-      (user.user_role_name !== "admin" && user.user_role_name !== "hr")
+      (user.user_role_name !== "admin" && user.user_role_name !== "hr" && !req.feature_access)
     ) {
       return res.status(403).json({ message: "Forbidden" });
     }
@@ -2320,7 +2320,7 @@ export const getAllHolidaysController = async (req, res) => {
   }
 };
 
-const LEAVE_TYPES = ["full_day", "half_day", "short_leave"];
+const LEAVE_TYPES = ["full_day", "half_day"];
 
 function parseDateOnly(value) {
   if (value == null || value === "") return null;
@@ -2438,7 +2438,7 @@ export const leaveQueryController = async (req, res) => {
     !LEAVE_TYPES.includes(legacyLeaveType)
   ) {
     return res.status(400).json({
-      message: "leave_type must be full_day, half_day or short_leave",
+      message: "leave_type must be full_day or half_day",
     });
   }
 
@@ -2674,7 +2674,7 @@ export const updateLeaveQueryController = async (req, res) => {
     !LEAVE_TYPES.includes(leave_type)
   ) {
     return res.status(400).json({
-      message: "leave_type must be full_day, half_day or short_leave",
+      message: "leave_type must be full_day or half_day",
     });
   }
 
@@ -3089,7 +3089,7 @@ export const assignPaidLeavesController = async (req, res) => {
 
     if (
       !user ||
-      (user.user_role_name !== "admin" && user.user_role_name !== "hr")
+      (user.user_role_name !== "admin" && user.user_role_name !== "hr" && !req.feature_access)
     ) {
       return res.status(403).json({ message: "Forbidden" });
     }
@@ -3288,7 +3288,7 @@ export const updatePaidLeavesController = async (req, res) => {
 
     if (
       !user ||
-      (user.user_role_name !== "admin" && user.user_role_name !== "hr")
+      (user.user_role_name !== "admin" && user.user_role_name !== "hr" && !req.feature_access)
     ) {
       return res.status(403).json({ message: "Forbidden" });
     }
@@ -3429,7 +3429,7 @@ export const deletePaidLeavesController = async (req, res) => {
 
     if (
       !user ||
-      (user.user_role_name !== "admin" && user.user_role_name !== "hr")
+      (user.user_role_name !== "admin" && user.user_role_name !== "hr" && !req.feature_access)
     ) {
       return res.status(403).json({ message: "Forbidden" });
     }

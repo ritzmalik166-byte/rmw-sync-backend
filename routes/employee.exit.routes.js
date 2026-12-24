@@ -24,6 +24,11 @@ import {
   update_assigned_handover_manager,
 } from "../controllers/handover_management.controller.js";
 import employee_feature_checker from "../middlewares/employee_feature_checker.js";
+import {
+  must_manage_body_employee,
+  must_manage_handover_query,
+  must_not_be_asset_holder,
+} from "../helper/asset_access.js";
 
 const router = express.Router();
 
@@ -102,6 +107,7 @@ router.post(
   "/create-employee-exit-process-handover-query",
   user_validation_middleware,
   req_sender_auth, user_membership_checker,
+  must_manage_body_employee,
   create_employee_exit_process_handover_query,
 );
 
@@ -109,6 +115,7 @@ router.patch(
   "/employee-exit-process/:employee_exit_process_id/handover-query/:employee_id/:id",
   user_validation_middleware,
   req_sender_auth, user_membership_checker,
+  must_manage_handover_query,
   update_employee_exit_process_handover_query,
 );
 
@@ -124,6 +131,7 @@ router.patch(
   "/asset-handover-status/:asset_id",
   user_validation_middleware,
   req_sender_auth, user_membership_checker,
+  must_not_be_asset_holder,
   update_asset_handover_status,
 );
 
@@ -147,6 +155,7 @@ router.post(
   "/return-assets-completed",
   user_validation_middleware,
   req_sender_auth, user_membership_checker,
+  must_manage_body_employee,
   return_assets_completed_controller,
 );
 

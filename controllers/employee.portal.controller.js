@@ -11,6 +11,8 @@
  *   employee_leave_balance     leave balances (from eSSL leave setup)
  */
 import { pool } from "../db/connect.js";
+import { getPolicy } from "../services/policy/attendancePolicy.js";
+import { loadPolicyDays } from "../services/policy/policyDays.js";
 
 const db = () => pool.promise();
 const NO_TIME = /^1900-01-01/;
@@ -74,7 +76,8 @@ export async function loadIdentity(userId, orgId) {
             om.emp_code, r.role_name,
             e.essl_employee_id, e.employee_code, e.device_code, e.designation, e.gender,
             e.date_of_joining, e.status AS essl_status,
-            d.department_name, c.company_name
+            COALESCE((SELECT od.department_name FROM org_department_members dm JOIN org_departments od ON od.id = dm.department_id
+                       WHERE dm.user_id = u.id AND dm.org_id = ?), NULLIF(d.department_name, 'Default')) AS department_name, c.company_name
      FROM apt_users u
      LEFT JOIN apt_org_members om ON om.user_id = u.id AND om.org_id = ?
      LEFT JOIN apt_user_roles ur ON ur.user_id = u.id AND ur.org_id = ?
@@ -84,7 +87,7 @@ export async function loadIdentity(userId, orgId) {
      LEFT JOIN essl_companies c ON c.essl_company_id = e.essl_company_id
      WHERE u.id = ?
      LIMIT 1`,
-    [orgId, orgId, userId],
+    [orgId, orgId, orgId, userId],
   );
   return row || null;
 }
@@ -184,8 +187,21 @@ export async function loadMonthDays(userId, orgId, esslEmployeeId, year, month) 
       source: e ? "essl" : p ? "portal" : null,
     });
   }
-  return out;
+  const policy = await getPolicy(orgId);
+  if (!policy || to < policy.effective_from) return out;
+  const judged = (await loadPolicyDays(orgId, [userId], from < policy.effective_from ? policy.effective_from : from, to, policy)).get(Number(userId));
+  return out.map((d) => judged?.get(d.date) ?? d);
 }
+
+/** Days from the policy start until today, for totals that otherwise come straight from eSSL. */
+async function policyDaysSoFar(userId, orgId, since = null) {
+  const policy = await getPolicy(orgId);
+  if (!policy) return { from: null, days: [] };
+  const from = since && since > policy.effective_from ? since : policy.effective_from;
+  return { from, days: [...((await loadPolicyDays(orgId, [userId], from, todayYmd(), policy)).get(Number(userId))?.values() ?? [])] };
+}
+
+const isLate = (d) => d.is_late ?? d.late_by_min > 0;
 
 function summarize(days) {
   const s = {
@@ -194,7 +210,7 @@ function summarize(days) {
   };
   for (const d of days) {
     if (d.status && s[d.status] != null) s[d.status] += 1;
-    if (d.late_by_min > 0) s.late += 1;
+    if (isLate(d)) s.late += 1;
     if (d.early_by_min > 0 && d.check_out) s.early_exit += 1;
     if (d.duration_min > 0) {
       s.total_minutes += d.duration_min;
@@ -206,6 +222,20 @@ function summarize(days) {
   const counted = s.present + s.half_day + s.absent;
   s.attendance_rate = counted ? Math.round(((s.present + s.half_day * 0.5) / counted) * 1000) / 10 : 0;
   return s;
+}
+
+/** One totals row per month, in the shape the trend and analytics queries return. */
+function monthTotals(days) {
+  const months = new Map();
+  for (const d of days) months.set(d.date.slice(0, 7), [...(months.get(d.date.slice(0, 7)) ?? []), d]);
+  return [...months].map(([ym, list]) => {
+    const s = summarize(list);
+    const lateMin = list.filter((d) => d.late_by_min > 0).map((d) => d.late_by_min);
+    return {
+      ym, present: s.present, half_day: s.half_day, absent: s.absent, weekly_off: s.weekly_off, late: s.late, early_exit: s.early_exit,
+      avg_minutes: s.avg_minutes, total_minutes: s.total_minutes, avg_late_min: lateMin.length ? Math.round(lateMin.reduce((a, b) => a + b, 0) / lateMin.length) : 0,
+    };
+  });
 }
 
 async function requireIdentity(req, res) {
@@ -233,7 +263,8 @@ export const getEmployeeDashboard = async (req, res) => {
       loadShift(userId, orgId, me.essl_employee_id),
       db().query(
         `SELECT lt.id AS leave_type_id, lt.leave_type_name, el.short_name, el.yearly_limit, el.carry_forward_limit,
-                b.total_leaves, b.used_leaves, b.remaining_leaves
+                b.total_leaves, b.used_leaves, b.remaining_leaves,
+                DATE_FORMAT(b.valid_from, '%Y-%m-%d') AS valid_from, DATE_FORMAT(b.valid_to, '%Y-%m-%d') AS valid_to
          FROM employee_leave_balance b
          JOIN leave_types lt ON lt.id = b.leave_type_id
          LEFT JOIN essl_leave_types el ON el.leave_type_id = lt.id
@@ -278,6 +309,10 @@ export const getEmployeeDashboard = async (req, res) => {
         )
       : [[]];
 
+    // months under the company policy are counted by it (they start on the 1st, so whole months are replaced)
+    const { from: policyFrom, days: policyDays } = await policyDaysSoFar(userId, orgId);
+    const trendRows = policyFrom ? [...trend.filter((t) => t.ym < policyFrom.slice(0, 7)), ...monthTotals(policyDays)].slice(-6) : trend;
+
     const today = days.find((d) => d.date === todayYmd()) || null;
     const [todayPunches] = await db().query(
       `SELECT DATE_FORMAT(p.punch_at, '%H:%i:%s') AS time, d.device_name
@@ -293,7 +328,7 @@ export const getEmployeeDashboard = async (req, res) => {
         shift,
         today: today ? { ...today, punches: todayPunches } : null,
         month: { year, month, summary: summarize(days.filter((d) => d.date <= todayYmd())), days },
-        trend: trend.map((t) => ({
+        trend: trendRows.map((t) => ({
           ym: t.ym,
           present: Number(t.present) || 0,
           half_day: Number(t.half_day) || 0,
@@ -362,12 +397,22 @@ export const getEmployeeAttendanceAnalytics = async (req, res) => {
          WHERE essl_employee_id = ? AND AttendanceDate >= ${since} AND InTime NOT LIKE '1900%'
          GROUP BY hour ORDER BY hour`, [id]),
     ]);
+    const { from: policyFrom, days: policyDays } = await policyDaysSoFar(req.subject_user_id, req.org_id);
+    if (policyFrom) {
+      // late marks per weekday: eSSL before the policy started, the policy after it
+      const [before] = await db().query(
+        `SELECT DAYOFWEEK(AttendanceDate) dow, SUM(LateBy > 0) late FROM essl_attendance_logs
+         WHERE essl_employee_id = ? AND AttendanceDate >= ${since} AND AttendanceDate < ? GROUP BY dow`, [id, policyFrom]);
+      for (const w of weekday) {
+        w.late = Number(before.find((b) => b.dow === w.dow)?.late ?? 0) + policyDays.filter((d) => d.is_late && new Date(`${d.date}T00:00:00`).getDay() + 1 === w.dow).length;
+      }
+    }
     const num = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, k === "ym" ? v : Number(v) || 0]));
     const DOW = ["", "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
     return res.json({
       success: true,
       data: {
-        monthly: monthly.map(num),
+        monthly: [...monthly.map(num).filter((m) => !policyFrom || m.ym < policyFrom.slice(0, 7)), ...monthTotals(policyDays)],
         weekday: weekday.map((w) => ({ ...num(w), day: DOW[w.dow] })),
         checkin_buckets: buckets.map((b) => ({ hour: b.hour, n: Number(b.n) })),
       },
@@ -411,6 +456,7 @@ export const getEmployeeRules = async (req, res) => {
     const orgId = req.org_id;
     const me = await requireIdentity(req, res);
     if (!me) return;
+    const policy = await getPolicy(orgId);
     const [shift, [leaveTypes], [[leaveYear]], [holidays], [statuses], [esslShifts], [devices]] = await Promise.all([
       loadShift(req.subject_user_id, orgId, me.essl_employee_id),
       db().query(
@@ -439,7 +485,7 @@ export const getEmployeeRules = async (req, res) => {
         shift, essl_shifts: esslShifts, leave_types: leaveTypes, leave_year: leaveYear || null,
         holidays, status_codes: statuses, devices,
         checkout_after: String(process.env.BIOMETRIC_CHECKOUT_AFTER || "").trim() || null,
-        weekly_off_days: WEEKLY_OFF_LABELS,
+        weekly_off_days: WEEKLY_OFF_LABELS, policy,
       },
     });
   } catch (err) {
@@ -457,12 +503,14 @@ export const getEmployeeProfile = async (req, res) => {
     if (!me) return;
     const eid = me.essl_employee_id;
 
+    const soFar = await policyDaysSoFar(userId, orgId);
+    const since = summarize(soFar.days);
     const [[[extra]], [[org]], [teams], shift, [leaves], [bio], [machines], [[stats]], [[portalStats]]] = await Promise.all([
       db().query(
         `SELECT e.employment_type, DATE_FORMAT(e.enrolled_date,'%Y-%m-%d %H:%i:%s') AS enrolled_date, e.blood_group, e.location,
                 e.contact_no AS essl_contact_no, e.email AS essl_email, DATE_FORMAT(e.synced_at,'%Y-%m-%d %H:%i:%s') AS essl_synced_at,
                 ed.device_name AS enrolled_device_name,
-                DATE_FORMAT(u.created_at,'%Y-%m-%d') AS account_created, om.is_active,
+                u.user_image, DATE_FORMAT(u.created_at,'%Y-%m-%d') AS account_created, om.is_active,
                 DATE_FORMAT(om.created_at,'%Y-%m-%d') AS member_since, bm.id IS NOT NULL AS biometric_linked
          FROM apt_users u
          LEFT JOIN apt_org_members om ON om.user_id = u.id AND om.org_id = ?
@@ -501,8 +549,8 @@ export const getEmployeeProfile = async (req, res) => {
             `SELECT DATE_FORMAT(MIN(AttendanceDate),'%Y-%m-%d') AS first_day, DATE_FORMAT(MAX(AttendanceDate),'%Y-%m-%d') AS last_day,
                     SUM(StatusCode IN ('P','WOP')) AS present, SUM(StatusCode = '½P') AS half_day, SUM(LateBy > 0) AS late,
                     ${SQL_ABSENT} AS absent
-             FROM essl_attendance_logs WHERE essl_employee_id = ? AND AttendanceDate <= CURDATE()`,
-            [eid],
+             FROM essl_attendance_logs WHERE essl_employee_id = ? AND AttendanceDate <= CURDATE() AND AttendanceDate < COALESCE(?, '9999-12-31')`,
+            [eid, soFar.from],
           )
         : [[{}]],
       db().query(
@@ -525,11 +573,11 @@ export const getEmployeeProfile = async (req, res) => {
         biometric: { enrolled: bio, machines },
         lifetime: {
           first_day: stats?.first_day ?? null,
-          last_day: stats?.last_day ?? null,
-          present: Number(stats?.present) || 0,
-          half_day: Number(stats?.half_day) || 0,
-          absent: Number(stats?.absent) || 0,
-          late: Number(stats?.late) || 0,
+          last_day: soFar.days.filter((d) => d.check_in).at(-1)?.date ?? stats?.last_day ?? null,
+          present: (Number(stats?.present) || 0) + since.present,
+          half_day: (Number(stats?.half_day) || 0) + since.half_day,
+          absent: (Number(stats?.absent) || 0) + since.absent,
+          late: (Number(stats?.late) || 0) + since.late,
           first_punch: portalStats?.first_punch ?? null,
           last_punch: portalStats?.last_punch ?? null,
           punches: Number(portalStats?.punches) || 0,

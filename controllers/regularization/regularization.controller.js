@@ -1,10 +1,11 @@
 import { pool } from "../../db/connect.js";
 import { isEmployeeExists } from "../../helper/employee_checker.js";
 import user_role_checker from "../../helper/user_role_checker.js";
+import { getApplicantKind, getReviewerOptions } from "../../services/leave/leavePeople.js";
 
 const VALID_REQUEST_TYPES = ["check_in", "check_out", "both"];
 const VALID_REG_STATUSES = ["pending", "hr_pending", "approved", "rejected"];
-const MANAGER_REVIEW_STATUSES = ["hr_pending", "rejected"];
+const MANAGER_REVIEW_STATUSES = ["hr_pending", "approved", "rejected"];
 const HR_REVIEW_ACTIONS = ["approved", "rejected"];
 
 function toDbNullable(value) {
@@ -59,18 +60,6 @@ function currentCalendarMonthBounds() {
   return { start, end };
 }
 
-/** Month immediately after the month of `validFromYmd`. */
-function nextCalendarMonthBounds(validFromYmd) {
-  const parts = String(validFromYmd).split("-").map(Number);
-  if (parts.length !== 3 || parts.some((n) => Number.isNaN(n))) {
-    return null;
-  }
-  const [year, month] = parts;
-  const start = dateToLocalYmd(new Date(year, month, 1));
-  const end = dateToLocalYmd(new Date(year, month + 1, 0));
-  return { start, end };
-}
-
 function validateRegularizationTokenValidity(valid_from, valid_to) {
   if (!valid_from || !valid_to) {
     return {
@@ -87,26 +76,16 @@ function validateRegularizationTokenValidity(valid_from, valid_to) {
   }
 
   const currentMonth = currentCalendarMonthBounds();
-  if (valid_from < currentMonth.start || valid_from > currentMonth.end) {
-    return {
-      success: false,
-      message: `valid_from must fall within the current month (${currentMonth.start} to ${currentMonth.end})`,
-    };
+  if (valid_from > currentMonth.end) {
+    return { success: false, message: `valid_from cannot be after ${currentMonth.end}` };
+  }
+  if (valid_to < currentMonth.start) {
+    return { success: false, message: "valid_to is already over" };
   }
 
-  const nextMonth = nextCalendarMonthBounds(valid_from);
-  if (!nextMonth) {
-    return {
-      success: false,
-      message: "valid_from is not a valid date",
-    };
-  }
-
-  if (valid_to < nextMonth.start || valid_to > nextMonth.end) {
-    return {
-      success: false,
-      message: `valid_to must fall within the next month (${nextMonth.start} to ${nextMonth.end})`,
-    };
+  const latest = addMonthsToYmd(valid_from, 12);
+  if (!latest || valid_to > latest) {
+    return { success: false, message: "valid_to must be within 12 months of valid_from" };
   }
 
   return { success: true, data: { valid_from, valid_to } };
@@ -439,7 +418,7 @@ function validateManagerRegularizationReview(body) {
     return {
       success: false,
       message:
-        "reg_status must be hr_pending (forward to HR) or rejected",
+        "reg_status must be hr_pending (forward), approved or rejected",
     };
   }
 
@@ -534,23 +513,20 @@ async function fetchTeamLeaderReportingManagers(connection, user_id, org_id) {
       team_leader.user_name AS user_name,
       team_leader.user_email AS user_email,
       rom.emp_code AS emp_code,
-      ot.id AS team_id,
-      ot.team_name AS team_name
-    FROM team_members tm
-    INNER JOIN org_teams ot
-      ON ot.id = tm.team_id AND ot.org_id = tm.org_id
+      l.team_id,
+      l.unit_name AS team_name
+    FROM org_reporting_lines l
     INNER JOIN apt_users team_leader
-      ON team_leader.id = ot.admin_id
+      ON team_leader.id = l.manager_id
     INNER JOIN apt_org_members rom
       ON rom.user_id = team_leader.id
-      AND rom.org_id = tm.org_id
+      AND rom.org_id = l.org_id
       AND rom.is_active = 1
-    WHERE tm.user_id = ?
-      AND tm.org_id = ?
-      AND tm.leave_date IS NULL
-      AND team_leader.id <> ?
-    ORDER BY team_leader.user_name ASC, ot.team_name ASC`,
-    [user_id, org_id, user_id],
+    WHERE l.user_id = ?
+      AND l.org_id = ?
+      AND l.is_reporting = 1
+    ORDER BY team_leader.user_name ASC, l.unit_name ASC`,
+    [user_id, org_id],
   );
 
   const managers = [];
@@ -665,6 +641,56 @@ async function fetchHrAdminReportingManagers(connection, org_id, user_id) {
   );
 }
 
+/**
+ * Who may approve this person's regularization. Same hierarchy as leave: managers go to HR or admin, HR to the manager of the
+ * HR department, and that manager to the admin. Employees go to their reporting manager, or HR / admin when they have none.
+ */
+async function getRegularizationApprovers(connection, user_id, org_id) {
+  const kind = await getApplicantKind(connection, user_id, org_id);
+  if (kind === "employee") {
+    const leaders = await fetchTeamLeaderReportingManagers(connection, user_id, org_id);
+    if (leaders.length > 0) return { kind, source: "team_leaders", data: leaders };
+    return { kind, source: "hr_admin", data: await fetchHrAdminReportingManagers(connection, org_id, user_id) };
+  }
+  const data = [];
+  const seen = new Set();
+  for (const o of await getReviewerOptions(connection, user_id, org_id)) {
+    pushUniqueReportingManager(data, seen, {
+      user_id: o.reviewer_id,
+      user_name: o.reviewer_name,
+      user_email: o.reviewer_email ?? null,
+      emp_code: o.reviewer_emp_code ?? null,
+      role: o.approval_role,
+      team_id: o.team_id ?? null,
+      team_name: o.team_name ?? null,
+      team_names: o.team_name ? [o.team_name] : [],
+    });
+  }
+  return { kind, source: kind === "hr" ? "team_leaders" : "hr_admin", data };
+}
+
+const includesUser = (list, id) => list.some((p) => Number(p.user_id) === Number(id));
+
+/** What the first approver may do: requests from managers and HR need no second approval, employees' go on to HR. */
+async function firstApproverRights(connection, applicant_id, org_id, approver_id) {
+  const { kind, data } = await getRegularizationApprovers(connection, applicant_id, org_id);
+  return {
+    can_approve: kind !== "employee" && includesUser(data, approver_id),
+    forward_roles: kind === "employee" ? ["hr", "admin"] : ["admin"],
+  };
+}
+
+/** Adds those rights to the rows still waiting for this approver. */
+async function withApproverRights(connection, rows, org_id, approver_id) {
+  const byApplicant = new Map();
+  for (const row of rows) {
+    if (row.reg_status !== "pending") continue;
+    if (!byApplicant.has(row.user_id)) byApplicant.set(row.user_id, await firstApproverRights(connection, row.user_id, org_id, approver_id));
+    Object.assign(row, byApplicant.get(row.user_id));
+  }
+  return rows;
+}
+
 export async function fetchReportingManager(req, res) {
   let connection;
   try {
@@ -677,28 +703,11 @@ export async function fetchReportingManager(req, res) {
       return res.status(404).json({ message: "Employee not found" });
     }
 
-    const [teamRows] = await connection.query(
-      `SELECT id
-       FROM team_members
-       WHERE user_id = ? AND org_id = ? AND leave_date IS NULL
-       LIMIT 1`,
-      [user_id, org_id],
+    const { data, source } = await getRegularizationApprovers(
+      connection,
+      user_id,
+      org_id,
     );
-
-    let data;
-    let source;
-
-    if (teamRows.length > 0) {
-      data = await fetchTeamLeaderReportingManagers(
-        connection,
-        user_id,
-        org_id,
-      );
-      source = "team_leaders";
-    } else {
-      data = await fetchHrAdminReportingManagers(connection, org_id, user_id);
-      source = "hr_admin";
-    }
 
     return res.status(200).json({
       message:
@@ -783,7 +792,7 @@ export async function getRegularizationBalance(req, res) {
     return res.status(200).json({
       message: balanceInfo.is_available
         ? "Regularization balance fetched"
-        : "No regularization balance available for this month",
+        : "No regularization balance available for this period",
       data: balanceInfo,
     });
   } catch (error) {
@@ -911,12 +920,13 @@ export async function applyForRegularization(req, res) {
       );
     }
 
-    if (!(await isEmployeeExists(connection, reporting_manager, org_id))) {
+    const approvers = await getRegularizationApprovers(connection, user_id, org_id);
+    if (!includesUser(approvers.data, reporting_manager)) {
       return await rollbackAndRespond(
         connection,
         res,
-        404,
-        "Reporting manager not found",
+        400,
+        "This person cannot approve your regularization. Choose an approver from the list",
       );
     }
 
@@ -951,7 +961,7 @@ export async function applyForRegularization(req, res) {
         connection,
         res,
         400,
-        "No regularization balance available for this month",
+        "No regularization balance available for this period",
       );
     }
 
@@ -992,7 +1002,7 @@ export async function applyForRegularization(req, res) {
         connection,
         res,
         400,
-        "No regularization balance available for this month",
+        "No regularization balance available for this period",
       );
     }
 
@@ -1038,6 +1048,13 @@ function parseRegularizationId(id) {
   return parsed;
 }
 
+const FORWARDED_TO_ROLE_SQL = `(SELECT CASE WHEN SUM(LOWER(fr.role_name) = 'admin') > 0 THEN 'admin' ELSE 'hr' END
+      FROM regularization_hr_review fh
+      INNER JOIN apt_user_roles fur ON fur.user_id = fh.hr_id AND fur.org_id = r.org_id
+      INNER JOIN apt_roles fr ON fr.id = fur.role_id
+      WHERE fh.regularization_id = r.id
+      HAVING COUNT(*) > 0)`;
+
 const REGULARIZATION_SELECT_SQL = `
   SELECT
     r.id,
@@ -1054,6 +1071,7 @@ const REGULARIZATION_SELECT_SQL = `
     r.reason,
     r.reg_status,
     r.review_comment,
+    ${FORWARDED_TO_ROLE_SQL} AS forwarded_to_role,
     r.approved_by,
     ab.user_name AS approved_by_name,
     r.approved_at,
@@ -1084,6 +1102,7 @@ function mapRegularizationRow(row) {
     reason: row.reason,
     reg_status: row.reg_status,
     review_comment: row.review_comment ?? null,
+    forwarded_to_role: row.forwarded_to_role ?? null,
     approved_by: row.approved_by ?? null,
     approved_by_name: row.approved_by_name ?? null,
     approved_at: row.approved_at ?? null,
@@ -1108,6 +1127,7 @@ const REGULARIZATION_MANAGER_SELECT_SQL = `
     r.reason,
     r.reg_status,
     r.review_comment,
+    ${FORWARDED_TO_ROLE_SQL} AS forwarded_to_role,
     r.approved_by,
     ab.user_name AS approved_by_name,
     r.approved_at,
@@ -1204,6 +1224,7 @@ const REGULARIZATION_HR_REVIEW_SELECT_SQL = `
     r.reason,
     r.reg_status,
     r.review_comment,
+    ${FORWARDED_TO_ROLE_SQL} AS forwarded_to_role,
     r.approved_by,
     ab.user_name AS approved_by_name,
     r.approved_at,
@@ -1386,12 +1407,13 @@ export async function updateRegularization(req, res) {
       );
     }
 
-    if (!(await isEmployeeExists(connection, reporting_manager, org_id))) {
+    const approvers = await getRegularizationApprovers(connection, user_id, org_id);
+    if (!includesUser(approvers.data, reporting_manager)) {
       return await rollbackAndRespond(
         connection,
         res,
-        404,
-        "Reporting manager not found",
+        400,
+        "This person cannot approve your regularization. Choose an approver from the list",
       );
     }
 
@@ -1747,7 +1769,7 @@ export async function getAllRegularizationRequests(req, res) {
     );
 
     return res.status(200).json({
-      result: rows.map(mapRegularizationManagerRow),
+      result: await withApproverRights(connection, rows.map(mapRegularizationManagerRow), org_id, user_id),
     });
   } catch (error) {
     return res.status(500).json({ message: error.message });
@@ -1789,7 +1811,7 @@ export async function getRegularizationRequest(req, res) {
     }
 
     return res.status(200).json({
-      result: mapRegularizationManagerRow(rows[0]),
+      result: (await withApproverRights(connection, [mapRegularizationManagerRow(rows[0])], org_id, user_id))[0],
     });
   } catch (error) {
     return res.status(500).json({ message: error.message });
@@ -1922,7 +1944,8 @@ export async function updateRegularizationRequest(req, res) {
       `SELECT id, user_id, org_id, reporting_manager, reg_status
        FROM regularization
        WHERE id = ? AND org_id = ?
-       LIMIT 1`,
+       LIMIT 1
+       FOR UPDATE`,
       [regularizationId, org_id],
     );
 
@@ -1953,6 +1976,27 @@ export async function updateRegularizationRequest(req, res) {
         400,
         "Only pending regularization requests can be reviewed by the reporting manager",
       );
+    }
+
+    const rights = await firstApproverRights(connection, existing.user_id, org_id, user_id);
+    if (reg_status === "approved" && !rights.can_approve) {
+      return await rollbackAndRespond(
+        connection,
+        res,
+        403,
+        "HR gives the final approval for this request. Forward it to HR",
+      );
+    }
+    if (reg_status === "hr_pending") {
+      if (Number(hr_id) === Number(existing.user_id)) {
+        return await rollbackAndRespond(connection, res, 400, "A request cannot be sent to the person who made it");
+      }
+      if (
+        !rights.forward_roles.includes("hr") &&
+        !(await user_role_checker(connection, hr_id, org_id, "admin"))
+      ) {
+        return await rollbackAndRespond(connection, res, 400, "This request can only be forwarded to an admin");
+      }
     }
 
     const [updateResult] = await connection.query(
@@ -2004,8 +2048,8 @@ export async function updateRegularizationRequest(req, res) {
     return res.status(200).json({
       message:
         reg_status === "hr_pending"
-          ? "Regularization request forwarded to HR for final approval"
-          : "Regularization request rejected successfully",
+          ? "Regularization request forwarded for final approval"
+          : `Regularization request ${reg_status} successfully`,
       regularization_id: regularizationId,
       hr_id: reg_status === "hr_pending" ? hr_id : null,
       result: mapRegularizationManagerRow(updatedRows[0]),
@@ -2100,6 +2144,10 @@ export async function updateRegularizationHrReview(req, res) {
         403,
         "Only the assigned HR reviewer or an organization admin can perform this action",
       );
+    }
+
+    if (Number(actor_id) === Number(review.user_id)) {
+      return await rollbackAndRespond(connection, res, 403, "You cannot review your own request");
     }
 
     if (String(review.hr_action).toLowerCase() !== "pending") {

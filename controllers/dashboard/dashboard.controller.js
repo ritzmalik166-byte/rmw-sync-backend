@@ -68,7 +68,9 @@ export const get_all_assigned_dashboards_to_employee = async (req, res) => {
         u.user_image AS employee_profile_image,
         u.user_name AS employee_name,
         u.created_at AS employee_joining_date,
-        COALESCE(dm.dashboard_type, 'employee') AS dashboard_type,
+        IF(EXISTS (SELECT 1 FROM apt_user_roles ur JOIN apt_roles r ON r.id = ur.role_id AND r.org_id = ur.org_id
+                    WHERE ur.user_id = u.id AND ur.org_id = om.org_id AND LOWER(r.role_name) = 'manager'),
+           'management', COALESCE(dm.dashboard_type, 'employee')) AS dashboard_type,
         dm.created_at AS dashboard_assigned_at,
         dm.updated_at AS dashboard_updated_at
       FROM apt_org_members om

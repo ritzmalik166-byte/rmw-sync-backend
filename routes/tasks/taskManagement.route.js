@@ -18,6 +18,8 @@ import {
   delete_task,
 } from "../../controllers/tasks/task.management.controller.js";
 
+import * as desk from "../../controllers/tasks/task.desk.controller.js";
+
 const router = Router();
 
 const manageTasksRead = employee_feature_checker(
@@ -37,6 +39,23 @@ const manageTasksDelete = employee_feature_checker(
   "manage-employees-tasks",
   "delete",
 );
+
+const manageTasksAssign = employee_feature_checker(
+  "task-management",
+  "assign-task-to-employees",
+  "create",
+);
+
+// Tasks page for HR and managers (each sees their own departments: services/tasks/taskDesk.js)
+const signedIn = [user_validation_middleware, req_sender_auth, user_membership_checker];
+router.get("/desk", signedIn, manageTasksRead, desk.getDesk);
+router.get("/desk/history", signedIn, manageTasksRead, desk.getDeskHistory);
+router.get("/desk/performance", signedIn, manageTasksRead, desk.getDeskPerformance);
+router.get("/desk/tasks/:id", signedIn, manageTasksRead, desk.getDeskTask);
+router.post("/desk/tasks", signedIn, manageTasksAssign, desk.postDeskTasks);
+router.patch("/desk/tasks/:id", signedIn, manageTasksUpdate, desk.patchDeskTask);
+router.post("/desk/tasks/:id/review", signedIn, manageTasksUpdate, desk.postDeskReview);
+router.delete("/desk/tasks/:id", signedIn, manageTasksDelete, desk.removeDeskTask);
 
 router.get(
   "/get-all-employees-tasks",

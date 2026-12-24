@@ -11,12 +11,15 @@
  *   every 3 lates            -> 1 day LOP (settings.lates_per_deduction / late_deduction_days)
  *   weekly off / holiday     -> paid
  *   before joining           -> not payable
+ * Days marked `policy` were already judged by the company policy (services/policy), including approved regularization;
+ * their status is used as it is, and the late deduction is reduced by the casual leave used to cover it.
  * Payable days = pay-basis days − not-joined days − LOP days.
  *
  * A month's payslip exists only once the month is over (from the 1st of the next month).
  */
 import { pool } from "../../db/connect.js";
 import { loadIdentity, loadMonthDays } from "../../controllers/employee.portal.controller.js";
+import { autoSettle, lateDaysCoveredByLeave } from "../policy/lateSettlement.js";
 import { DEFAULT_SETTINGS, computeSalary, normalizeSettings, previewStructure, splitGross, money2 } from "./payrollCalculator.js";
 
 const db = () => pool.promise();
@@ -299,7 +302,8 @@ export function classifyDays(days, { leaves, regularized, joinDate, exempt, sett
     const leave = leaves.get(d.date);
     const reg = regularized.has(d.date);
     const raw = String(d.status || "");
-    const attended = Boolean(d.check_in);
+    // under the policy a punched day can still count as a leave (e.g. left before 1:45 PM)
+    const attended = Boolean(d.check_in) && !(d.policy && raw === "absent" && !exempt);
     let kind;
     let lop = 0;
     let note = null;
@@ -313,18 +317,20 @@ export function classifyDays(days, { leaves, regularized, joinDate, exempt, sett
       if (raw === "weekly_off") t.weekly_off_days += 1;
       else t.holiday_days += 1;
       note = d.holiday_name;
-    } else if (reg) {
+    } else if (reg && !d.policy) {
       kind = "regularized";
       t.present_days += 1;
       t.regularized_days += 1;
       note = "Regularization approved";
-    } else if (raw === "leave") {
+    } else if (raw === "leave" && !leave) {
       kind = "paid_leave";
       t.paid_leave_days += 1;
       note = leave?.name ?? d.essl_status ?? "Leave";
     } else if (raw === "half_day") {
       kind = "half_day";
       t.half_days += 1;
+      late = Boolean(d.policy && d.is_late && !exempt);
+      if (late) t.late_count += 1;
       if (exempt) note = "Counted as full day (payroll exception)";
       else if (leave) {
         const cover = Math.min(0.5, leave.days);
@@ -341,7 +347,7 @@ export function classifyDays(days, { leaves, regularized, joinDate, exempt, sett
     } else if (attended || raw === "present" || raw === "late") {
       kind = "present";
       t.present_days += 1;
-      late = !exempt && (Number(d.late_by_min) > 0 || raw === "late");
+      late = !exempt && (d.policy ? d.is_late : Number(d.late_by_min) > 0 || raw === "late");
       if (late) t.late_count += 1;
     } else {
       // absent / no record on a working day
@@ -357,6 +363,10 @@ export function classifyDays(days, { leaves, regularized, joinDate, exempt, sett
         t.absent_days += 1;
         lop = 1;
       }
+    }
+    if (d.policy) {
+      if (d.regularized && kind !== "not_joined") t.regularized_days += 1;
+      note = [note, d.policy_note].filter((n, i, a) => n && a.indexOf(n) === i).join(" · ") || null;
     }
     t.day_lop += lop;
     out.push({
@@ -443,6 +453,9 @@ export async function computePayslip(orgId, userId, year, month, settingsIn) {
   const exempt = Boolean(code) && settings.late_exempt_emp_codes.includes(code);
   const { days: dayRows, totals } = classifyDays(days, { leaves, regularized, joinDate, exempt, settings });
 
+  const lateLeaveDays = days.some((d) => d.policy) ? await lateDaysCoveredByLeave(orgId, userId, year, month, totals.late_deduction_days) : 0;
+  totals.late_deduction_days -= lateLeaveDays;
+
   const basisDays = settings.pay_days_basis === "fixed_30" ? 30 : daysInMonth;
   const lopDays = money2(totals.day_lop + totals.late_deduction_days);
   const payableDays = money2(Math.max(0, Math.min(basisDays, basisDays - totals.not_joined_days - lopDays)));
@@ -491,7 +504,7 @@ export async function computePayslip(orgId, userId, year, month, settingsIn) {
     employee,
     attendance: {
       join_date: joinDate, payroll_exception: exempt, has_records: hasRecords, short_leave_days: totals.short_leave_days,
-      offs_unpaid: totals.offs_unpaid, days: dayRows,
+      offs_unpaid: totals.offs_unpaid, late_leave_days: lateLeaveDays, days: dayRows,
     },
     calc: {
       structure: {
@@ -595,20 +608,91 @@ export async function getOrComputePayslip(orgId, userId, year, month) {
   return getStoredPayslip(orgId, userId, year, month);
 }
 
-/** Months (completed, newest first) for which this employee can have a payslip. */
-export async function listPayslipMonths(orgId, userId, limit = 12) {
-  const [[first]] = await db().query(
-    "SELECT DATE_FORMAT(MIN(effective_from), '%Y-%m-%d') d FROM payroll_salary_structures WHERE org_id = ? AND user_id = ?",
-    [orgId, userId],
-  );
-  if (!first?.d) return [];
-  const [fy, fm] = first.d.split("-").map(Number);
+/** Completed months from a date's month on, newest first. */
+function monthsSince(date, limit) {
+  if (!date) return [];
+  const [fy, fm] = date.split("-").map(Number);
   const last = lastCompletedMonth();
   const months = [];
   for (let k = last.year * 12 + (last.month - 1); k >= fy * 12 + (fm - 1) && months.length < limit; k--) {
     months.push({ year: Math.floor(k / 12), month: (k % 12) + 1 });
   }
   return months;
+}
+
+/** Months (completed, newest first) for which this employee can have a payslip. */
+export async function listPayslipMonths(orgId, userId, limit = 12) {
+  const [[first]] = await db().query(
+    "SELECT DATE_FORMAT(MIN(effective_from), '%Y-%m-%d') d FROM payroll_salary_structures WHERE org_id = ? AND user_id = ?",
+    [orgId, userId],
+  );
+  return monthsSince(first?.d, limit);
+}
+
+/**
+ * Payslips of every completed month, newest first (at most `limit`). Same figures as getOrComputePayslip,
+ * but months that were never opened are only calculated, not stored.
+ */
+export async function getPayslipHistory(orgId, userId, limit = 36) {
+  const months = await listPayslipMonths(orgId, userId, limit);
+  if (!months.length) return [];
+  const settings = await getSettings(orgId);
+  const [[rows], [runs]] = await Promise.all([
+    db().query(`${PAYSLIP_SELECT} WHERE p.org_id = ? AND p.user_id = ?`, [orgId, userId]),
+    db().query("SELECT period_year, period_month FROM payroll_runs WHERE org_id = ? AND status = 'finalized'", [orgId]),
+  ]);
+  const key = (r) => `${r.period_year}-${r.period_month}`;
+  const stored = new Map(rows.map((r) => [key(r), mapPayslipRow(r, { withDays: false })]));
+  const closed = new Set(runs.map(key));
+  const one = async ({ year, month }) => {
+    const saved = stored.get(`${year}-${month}`) ?? null;
+    if (saved?.status === "finalized" || closed.has(`${year}-${month}`)) return saved;
+    const slip = await computePayslip(orgId, userId, year, month, settings);
+    if (!slip) return saved;
+    delete slip.attendance.days;
+    return { ...slip, status: "draft", period_label: `${MONTH_NAMES[month - 1]} ${year}` };
+  };
+  const out = [];
+  for (let i = 0; i < months.length; i += 4) out.push(...await Promise.all(months.slice(i, i + 4).map(one)));
+  return out.filter(Boolean);
+}
+
+/**
+ * Payslips of several people and months, same figures as opening them one by one.
+ * Pairs without a payslip (no salary set for that month) are left out.
+ */
+export async function getPayslips(orgId, userIds, months) {
+  const jobs = userIds.flatMap((userId) => months.map((m) => ({ userId, ...m })));
+  const out = [];
+  for (let i = 0; i < jobs.length; i += 6) {
+    out.push(...await Promise.all(jobs.slice(i, i + 6).map((j) =>
+      getOrComputePayslip(orgId, j.userId, j.year, j.month).catch((err) => {
+        if (err.status === 404) return null;
+        throw err;
+      }))));
+  }
+  return out.filter(Boolean);
+}
+
+/** After a salary change: recalculate the saved, still open payslips it reaches. Finalized ones never change. */
+export async function refreshDraftPayslips(orgId, userId, fromDate) {
+  const [rows] = await db().query(
+    `SELECT period_year y, period_month m FROM payroll_payslips
+     WHERE org_id = ? AND user_id = ? AND status = 'draft' AND LAST_DAY(CONCAT(period_year, '-', period_month, '-01')) >= ?`,
+    [orgId, userId, fromDate],
+  );
+  for (const { y, m } of rows) {
+    await getOrComputePayslip(orgId, userId, y, m);
+    const run = await getRun(orgId, y, m);
+    if (run && run.status !== "finalized") await refreshRunTotals(run.id, orgId, y, m);
+  }
+  return rows.length;
+}
+
+/** Every completed month that can have payslips, newest first. */
+export async function listOrgMonths(orgId, limit = 36) {
+  const [[first]] = await db().query("SELECT DATE_FORMAT(MIN(effective_from), '%Y-%m-%d') d FROM payroll_salary_structures WHERE org_id = ?", [orgId]);
+  return monthsSince(first?.d, limit).map((p) => ({ ...p, label: `${MONTH_NAMES[p.month - 1]} ${p.year}` }));
 }
 
 // ------------------------------------------------------------------ runs (whole org, one month)
@@ -683,6 +767,8 @@ export async function setRunStatus(orgId, year, month, status, actorId) {
   const run = await getRun(orgId, year, month);
   if (!run) throw httpError(404, "Run payroll for this month first.");
   if (status === "finalized") {
+    // close open month-end choices first, so the payslips being locked match the leave balances
+    for (const s of await autoSettle(orgId, { year, month })) await getOrComputePayslip(orgId, s.user_id, year, month);
     await db().query("UPDATE payroll_runs SET status = 'finalized', finalized_by = ?, finalized_at = NOW() WHERE id = ?", [actorId, run.id]);
     await db().query("UPDATE payroll_payslips SET status = 'finalized', finalized_at = NOW() WHERE org_id = ? AND period_year = ? AND period_month = ?", [orgId, year, month]);
   } else {
@@ -703,7 +789,9 @@ export async function listEmployeesWithStructures(orgId) {
   const settings = await getSettings(orgId);
   const [rows] = await db().query(
     `SELECT u.id AS user_id, u.user_name, u.user_email, u.user_image, m.emp_code, r.role_name,
-            e.device_code, d.department_name,
+            e.device_code,
+            COALESCE((SELECT od.department_name FROM org_department_members dm JOIN org_departments od ON od.id = dm.department_id
+                       WHERE dm.user_id = u.id AND dm.org_id = m.org_id LIMIT 1), d.department_name) AS department_name,
             s.id AS structure_id, DATE_FORMAT(s.effective_from, '%Y-%m-%d') AS effective_from, s.monthly_gross, s.basic, s.hra,
             s.conveyance, s.medical, s.special_allowance, s.pf_enabled, s.pf_wage_mode, s.esi_enabled, s.pt_enabled, s.tds_enabled,
             s.monthly_ctc, s.split_mode

@@ -6,6 +6,8 @@ import {
   isTeamExists,
 } from "../../helper/employee_checker.js";
 import errorHandling from "../../utils/error.handling.js";
+import { getTaskAccess, taskScope } from "../../services/tasks/taskDesk.js";
+import { EVENT_OF_STATUS, recordTaskEvent, tellTasksChanged } from "../../services/tasks/taskEvents.js";
 
 const ALLOWED_TASK_PRIORITIES = ["high", "medium", "low"];
 const ALLOWED_TASK_STATUSES = [
@@ -135,11 +137,18 @@ function buildEmployeeTasksListQuery(org_id, query = {}, options = {}) {
     sort,
   } = query;
   const resolvedCompleteStatus = complete_status ?? task_complete_status;
-  const { scopedAssignedById, scopedReportingManagerId, scopedEmployeeId } =
+  const { scopedAssignedById, scopedReportingManagerId, scopedEmployeeId, access } =
     options;
 
   const filters = ["et.org_id = ?"];
   const params = [org_id];
+
+  // Managers only see the tasks of their own departments
+  if (access) {
+    const scope = taskScope(access);
+    filters.push(scope.sql);
+    params.push(...scope.params);
+  }
 
   if (task_status) {
     const normalized = normalizeTaskStatus(task_status);
@@ -492,6 +501,10 @@ async function insertEmployeeTaskWithActivity(
     org_id,
     "TASK_CREATED_AND_ASSIGNED",
   );
+  await recordTaskEvent(connection, {
+    org_id, task_id: task.insertId, employee_id, actor_id: assigned_by, event: "assigned", title: task_title,
+    tell: [{ user_id: employee_id, title: `New task: ${task_title}`, body: `${assigned_by_name} assigned you a task.` }],
+  });
 
   return task.insertId;
 }
@@ -766,6 +779,10 @@ async function getTaskAssignedToEmployee(
     SELECT
       id,
       employee_id,
+      assigned_by,
+      reporting_manager,
+      task_title,
+      (SELECT user_name FROM apt_users WHERE id = employee_id) AS employee_name,
       task_status,
       complete_status,
       task_start_date,
@@ -956,6 +973,10 @@ async function deleteTasksOwnedByCreator(
       org_id,
       "TASK_DELETED",
     );
+    await recordTaskEvent(connection, {
+      org_id, task_id: task.id, employee_id: task.employee_id, actor_id: creator_id, event: "deleted", title: task.task_title,
+      tell: [{ user_id: task.employee_id, title: `Task cancelled: ${task.task_title}`, body: `${creator_name} deleted this task.` }],
+    });
   }
 
   return tasks.map((task) => ({
@@ -1233,6 +1254,13 @@ async function patchTaskCompleteStatusWithActivity(
     org_id,
     "TASK_COMPLETE_STATUS_UPDATED",
   );
+  if (resolvedPatch.updatedFields.includes("complete_status")) {
+    await recordTaskEvent(connection, {
+      org_id, task_id, employee_id: existingTask.employee_id, actor_id: action_user_id,
+      event: isRejected ? "sent_back" : "approved", title: existingTask.task_title, note: resolvedPatch.manager_remarks,
+      tell: [{ user_id: existingTask.employee_id, title: `${isRejected ? "Task sent back" : "Task approved"}: ${existingTask.task_title}`, body: resolvedPatch.manager_remarks }],
+    });
+  }
 
   return {
     task_id: Number(task_id),
@@ -1411,6 +1439,11 @@ async function updateEmployeeTaskWithActivity(
     org_id,
     "TASK_INFORMATION_UPDATED",
   );
+  const moved = Number(existingTask.employee_id) !== Number(resolvedTask.employee_id);
+  await recordTaskEvent(connection, {
+    org_id, task_id, employee_id: resolvedTask.employee_id, actor_id: updated_by, event: moved ? "reassigned" : "edited", title: resolvedTask.task_title,
+    tell: [{ user_id: resolvedTask.employee_id, title: `${moved ? "New task" : "Task changed"}: ${resolvedTask.task_title}`, body: `Changed by ${updated_by_name}.` }],
+  });
 
   return task_id;
 }
@@ -1777,7 +1810,19 @@ export const update_task_status = async (req, res) => {
       );
     }
 
+    const submitted = normalizedStatus === "completed";
+    const progressNote = submitted
+      ? { title: `Ready to review: ${existingTask.task_title}`, body: `${existingTask.employee_name} finished this task.` }
+      : { title: `Task delayed: ${existingTask.task_title}`, body: `${existingTask.employee_name} marked this task as delayed.` };
+    await recordTaskEvent(connection, {
+      org_id, task_id: existingTask.id, employee_id, actor_id: employee_id, event: EVENT_OF_STATUS[normalizedStatus], title: existingTask.task_title,
+      tell: submitted || normalizedStatus === "delay"
+        ? [existingTask.reporting_manager, existingTask.assigned_by].map((user_id) => ({ user_id, manage: true, ...progressNote }))
+        : [],
+    });
+
     await connection.commit();
+    tellTasksChanged(org_id);
     return res.status(200).json({
       success: true,
       message: "Task Status Updated Successfully !",
@@ -2020,6 +2065,7 @@ export const get_all_employees_task_with_filter_queries = async (req, res) => {
     const { sql, params, sortKey, sortDirection } = buildEmployeeTasksListQuery(
       org_id,
       req.query,
+      { access: await getTaskAccess(org_id, action_user_id, connection) },
     );
 
     const [rows] = await connection.query(sql, params);
@@ -2232,7 +2278,10 @@ export const get_single_employee_all_tasks_with_filter_queries = async (
     const { sql, params, sortKey, sortDirection } = buildEmployeeTasksListQuery(
       org_id,
       req.query,
-      { scopedEmployeeId: employee_id },
+      {
+        scopedEmployeeId: employee_id,
+        access: await getTaskAccess(org_id, action_user_id, connection),
+      },
     );
 
     const [rows] = await connection.query(sql, params);

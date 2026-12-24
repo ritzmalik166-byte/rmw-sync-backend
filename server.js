@@ -15,6 +15,7 @@ import super_admin_only from "./middlewares/super_admin_only.js";
 import attendanceHistoryRoutes from "./routes/attendance.history.routes.js";
 import employeeDocumentsRoutes from "./routes/employee.documents.routes.js";
 import employeeAssetsRoutes from "./routes/employee.assets.routes.js";
+import assetManagementRoutes from "./routes/asset.management.routes.js";
 import employeeReferencesRoutes from "./routes/employee.references.routes.js";
 import bankInfoRoutes from "./routes/bank.info.routes.js";
 import orgTeamsRoutes from "./routes/org.teams.route.js";
@@ -23,6 +24,7 @@ import tasksRoutes from "./routes/tasks.route.js";
 import leaveManagementRoutes from "./routes/leave.management.routes.js";
 import employeeSalaryRoutes from "./routes/employee.salary.routes.js";
 import { ensureLeaveQuirySchema } from "./db/ensureLeaveQuirySchema.js";
+import { ensureLeaveApprovalSchema } from "./db/ensureLeaveApprovalSchema.js";
 import subFeatureRoutes from "./routes/super_admin/route.js";
 import dashboardRoutes from "./routes/dashboard.routes.js";
 import taskManagemenRoutes from "./routes/tasks/taskManagement.route.js";
@@ -52,6 +54,23 @@ import payrollRoutes from "./routes/payroll.routes.js";
 import { ensurePayrollSchema } from "./db/ensurePayrollSchema.js";
 import { startPayrollAgent } from "./jobs/payroll.agent.js";
 import "./jobs/auto_backup.agent.js";
+import attendancePolicyRoutes from "./routes/attendance.policy.routes.js";
+import { ensurePolicySchema } from "./db/ensurePolicySchema.js";
+import { ensureAssetSchema } from "./db/ensureAssetSchema.js";
+import { ensureAssetManagementSchema } from "./db/ensureAssetManagementSchema.js";
+import myProfileRoutes from "./routes/my.profile.routes.js";
+import { ensureProfileSchema } from "./db/ensureProfileSchema.js";
+import mobileAuthRoutes from "./routes/mobile.auth.routes.js";
+import { ensureMobileSchema } from "./db/ensureMobileSchema.js";
+import orgStructureRoutes from "./routes/org.structure.routes.js";
+import orgPositionsRoutes from "./routes/org.positions.routes.js";
+import { ensureOrgStructureSchema } from "./db/ensureOrgStructureSchema.js";
+import { ensureTaskSchema } from "./db/ensureTaskSchema.js";
+import { startMonthEndAgent } from "./jobs/monthEnd.agent.js";
+import shiftAttendanceRoutes from "./routes/shift.attendance.routes.js";
+import { ensureShiftSchema } from "./db/ensureShiftSchema.js";
+import accessControlRoutes from "./routes/access.control.routes.js";
+import { ensureAccessSchema } from "./db/ensureAccessSchema.js";
 dotenv.config();
 
 const app = express();
@@ -99,6 +118,9 @@ app.use("/api/register", registrationRoutes);
 // Authentication Routes
 app.use("/api/auth", authRoutes);
 
+// Mobile app: sign-in, token refresh and signed-in phones
+app.use("/api/mobile-auth", mobileAuthRoutes);
+
 // User CRUD Operations Routes :: It Will Be Used By Admin Only And HR
 app.use("/api/user", userRoutes);
 
@@ -128,6 +150,8 @@ app.use("/api/employee-documents", employeeDocumentsRoutes);
 
 // Employee assets (hardware / access assignments)
 app.use("/api/employee-assets", employeeAssetsRoutes);
+// Asset Management page: company register, assigning and handovers
+app.use("/api/asset-management", assetManagementRoutes);
 
 // Employee references (referrer per employee — UNIQUE employee_id + org_id)
 app.use("/api/employee-references", employeeReferencesRoutes);
@@ -137,6 +161,12 @@ app.use("/api/employee-bank-info", bankInfoRoutes);
 
 // Organization teams (create, members, listing)
 app.use("/api/org-teams", orgTeamsRoutes);
+
+// Departments, managers, teams and team leads (Teams & departments page and map)
+app.use("/api/org-structure", orgStructureRoutes);
+
+// Roles and designations, and who holds which
+app.use("/api/org-positions", orgPositionsRoutes);
 
 // Employee exit / offboarding workflows
 app.use("/api/employee-exit", employeeExitRoutes);
@@ -159,6 +189,9 @@ app.use("/api/task-management", taskManagemenRoutes);
 // Dashboard management (assign management/employee dashboard per employee)
 app.use("/api/dashboard-management", dashboardRoutes);
 
+
+// Feature Access: who can open which feature, and the dashboard that follows from it
+app.use("/api/access-control", accessControlRoutes);
 
 // Chat Application Routes ::
 app.use("/api/chat-application", chatApplicationRoutes);
@@ -186,15 +219,34 @@ app.use("/api/employee-portal", employeePortalRoutes);
 // Payroll: salary structures, monthly payroll runs, payslips (employee self + HR / managers)
 app.use("/api/payroll", payrollRoutes);
 
+// Attendance policy: month-end choice and notifications
+app.use("/api/attendance-policy", attendancePolicyRoutes);
+
+// Shifts, who is on them, and attendance / salary calculated by shift (testing, next to the current calculation)
+app.use("/api/shift-attendance", shiftAttendanceRoutes);
+
+// An employee's own contact details, password and photo
+app.use("/api/my-profile", myProfileRoutes);
+
 const PORT = Number(process.env.PORT) || 3002;
 socket_server.listen(PORT, async () => {
   // Each step is isolated so a DB being down at boot (e.g. XAMPP MySQL not started yet)
   // does not prevent the biometric poller from starting; the poller retries with backoff.
   for (const [name, step] of [
     ["leave schema", ensureLeaveQuirySchema],
+    ["leave approval schema", ensureLeaveApprovalSchema],
     ["mongo", connectMongo],
     ["biometric schema", ensureBiometricSchema],
     ["payroll schema", ensurePayrollSchema],
+    ["policy schema", ensurePolicySchema],
+    ["asset schema", ensureAssetSchema],
+    ["asset management schema", ensureAssetManagementSchema],
+    ["profile schema", ensureProfileSchema],
+    ["mobile schema", ensureMobileSchema],
+    ["org structure schema", ensureOrgStructureSchema],
+    ["task schema", ensureTaskSchema],
+    ["shift schema", ensureShiftSchema],
+    ["feature access schema", ensureAccessSchema],
   ]) {
     try {
       await step();
@@ -217,6 +269,7 @@ socket_server.listen(PORT, async () => {
     }
     startRegularizationAgent();
     startPayrollAgent();
+    startMonthEndAgent();
   } catch (err) {
     console.error("[startup] schema/migration failed:", err.message);
   }

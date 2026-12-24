@@ -91,6 +91,7 @@ import db from "../../db/connect.js";
 import {
   EXPORT_ATTENDANCE_RULES,
   calculateAttendanceSheetExport,
+  calculatePolicySheet,
   fetchApprovedLeaves,
   fetchApprovedRegularizations,
   fetchCompOffBalance,
@@ -98,6 +99,27 @@ import {
   isFutureCalendarMonth,
   resolveExportDateRange,
 } from "../../helper/attendance_sheet_calculation.js";
+import { getPolicy, latePenalty } from "../../services/policy/attendancePolicy.js";
+import { applyPolicyToRows, loadPolicyDays } from "../../services/policy/policyDays.js";
+import { lateDaysCoveredByLeave } from "../../services/policy/lateSettlement.js";
+
+/** Days from the policy start on, with the salary cost of lates per month; earlier days keep the older calculation. */
+async function exportUnderPolicy(policy, { userId, orgId, period, legacyFor, compOffBalance }) {
+  const from = period.fromDate < policy.effective_from ? policy.effective_from : period.fromDate;
+  const policyDays = [...(await loadPolicyDays(orgId, [userId], from, period.toDate, policy)).get(Number(userId)).values()];
+  let lateSalaryDays = 0;
+  let lateLeaveDays = 0;
+  for (const ym of new Set(policyDays.map((d) => d.date.slice(0, 7)))) {
+    const penalty = latePenalty(policy, policyDays.filter((d) => d.is_late && d.date.startsWith(ym)).length);
+    const covered = await lateDaysCoveredByLeave(orgId, userId, Number(ym.slice(0, 4)), Number(ym.slice(5)), penalty);
+    lateSalaryDays += penalty - covered;
+    lateLeaveDays += covered;
+  }
+  const dayBefore = new Date(`${from}T12:00:00`);
+  dayBefore.setDate(dayBefore.getDate() - 1);
+  const legacy = period.fromDate < from ? legacyFor(dayBefore.toLocaleDateString("en-CA")) : null;
+  return calculatePolicySheet({ policyDays, legacy, compOffBalance, calendarDaysInMonth: period.calendarDaysInMonth, lateSalaryDays, lateLeaveDays });
+}
 
 async function fetchEmployeeExportProfile(employee_id, org_id) {
   const [rows] = await db.promise().query(
@@ -237,17 +259,23 @@ export async function calculateAttendanceSheetExportController(req, res) {
         fetchCompOffBalance(db, resolvedEmployeeId, org_id),
       ]);
 
-    const calculated = calculateAttendanceSheetExport({
-      rows: attendanceRows,
+    const orgPolicy = await getPolicy(org_id);
+    const policy = orgPolicy && period.toDate >= orgPolicy.effective_from ? orgPolicy : null;
+    const legacyFor = (toDate) => calculateAttendanceSheetExport({
+      rows: attendanceRows.filter((r) => r.attendance_date <= toDate),
       regularizations,
       leaves,
-      compOffBalance,
+      compOffBalance: policy ? 0 : compOffBalance,
       fromDate: period.fromDate,
-      toDate: period.toDate,
+      toDate,
       joiningDate,
       fromMonthStart: period.mode === "monthly",
       calendarDaysInMonth: period.calendarDaysInMonth,
     });
+    const calculated = policy
+      ? { rows: await applyPolicyToRows(org_id, resolvedEmployeeId, attendanceRows, { from: period.fromDate, to: period.toDate }),
+          ...(await exportUnderPolicy(policy, { userId: resolvedEmployeeId, orgId: org_id, period, legacyFor, compOffBalance })) }
+      : legacyFor(period.toDate);
 
     return res.status(200).json({
       success: true,
@@ -267,6 +295,7 @@ export async function calculateAttendanceSheetExportController(req, res) {
         label: period.label,
       },
       attendance_rules: EXPORT_ATTENDANCE_RULES,
+      policy,
       summary: calculated.summary,
       sheet_report: calculated.sheet_report,
       calendar_days: calculated.calendar_days,

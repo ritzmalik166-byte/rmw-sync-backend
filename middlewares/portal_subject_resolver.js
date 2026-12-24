@@ -1,11 +1,12 @@
 import { pool } from "../db/connect.js";
+import { hasFeatureGrant } from "../helper/feature_grant.js";
 
 /**
  * Decides whose data an /api/employee-portal request reads (sets req.subject_user_id).
  *
  * - Default: the signed-in user (self-service, unchanged behaviour).
  * - `?user_id=<id>` for someone else: allowed only for the org owner or an
- *   admin / hr role in that org, and only for a member of the same org.
+ *   admin / hr role in that org or someone given "manage-attendances", and only for a member of the same org.
  *   Used by the management "single employee attendance" page.
  */
 const portal_subject_resolver = async (req, res, next) => {
@@ -30,7 +31,7 @@ const portal_subject_resolver = async (req, res, next) => {
       db.query(`SELECT user_id FROM apt_org_members WHERE user_id = ? AND org_id = ? LIMIT 1`, [requested, orgId]),
     ]);
 
-    if (!owner.length && !role.length) {
+    if (!owner.length && !role.length && !(await hasFeatureGrant(orgId, self, "manage-attendances"))) {
       return res.status(403).json({ success: false, message: "Only HR or admins can view another employee's attendance." });
     }
     if (!member.length) {
