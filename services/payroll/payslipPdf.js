@@ -91,16 +91,16 @@ export function renderPayslipPdf(slip) {
     const earnings = [
       ["Basic", slip.calc?.structure?.basic, slip.earned_basic],
       ["House rent allowance", slip.calc?.structure?.hra, slip.earned_hra],
-      ["Conveyance allowance", slip.calc?.structure?.conveyance, slip.earned_conveyance],
-      ["Medical allowance", slip.calc?.structure?.medical, slip.earned_medical],
+      ["Conveyance allowance", slip.calc?.structure?.conveyance, slip.earned_conveyance, true],
+      ["Medical allowance", slip.calc?.structure?.medical, slip.earned_medical, true],
       ["Special allowance", slip.calc?.structure?.special_allowance, slip.earned_special],
-    ];
+    ].filter(([, , earned, optional]) => !optional || earned);
     const deductions = [
       ["Provident fund (EPF 12%)", slip.employee_pf],
       ["ESI (0.75%)", slip.esi_employee],
-      ["Professional tax", slip.professional_tax],
-      ["Income tax (TDS)", slip.tds],
-    ];
+      ["Professional tax", slip.professional_tax, true],
+      ["Income tax (TDS)", slip.tds, true],
+    ].filter(([, amount, optional]) => !optional || amount);
     doc.rect(L, y, W, 20).fill("#e2e8f0");
     doc.fillColor(ink).font("B").fontSize(8.5);
     doc.text("EARNINGS", L + 8, y + 6);
@@ -147,8 +147,8 @@ export function renderPayslipPdf(slip) {
     doc.font("B").fontSize(9).fillColor(ink).text("Employer contributions (not deducted from salary)", L, y);
     y += 14;
     const employer = [
-      ["EPS (8.33%, pension)", slip.employer_eps], ["EPF (3.67%)", slip.employer_epf], ["EDLI (0.5%)", slip.employer_edli],
-      ["PF admin (0.5%)", slip.employer_pf_admin], ["ESI (3.25%)", slip.employer_esi], ["Cost to company", slip.ctc_month],
+      ["EPS (8.33%, pension)", slip.employer_eps], ["EPF (3.67%)", slip.employer_epf], ["ESI (3.25%)", slip.employer_esi],
+      ["Gratuity provision", slip.calc?.gratuity ?? 0], ["Cost to company", slip.ctc_month],
     ];
     employer.forEach(([k, v], i) => {
       const x = L + (i % 3) * (W / 3);
@@ -160,11 +160,13 @@ export function renderPayslipPdf(slip) {
 
     // Notes
     const r = slip.calc?.rates || {};
+    const limits = slip.calc?.pf_limits ?? [{ ceiling: r.pf_wage_ceiling ?? 25000 }];
+    const limitText = limits.length > 1 ? `up to ${money(limits[0].ceiling)} until 16 September and ${money(limits[1].ceiling)} from 17 September` : `up to ${money(limits[0].ceiling)}`;
     const notes = [
       `Earned amount = fixed amount × payable days (${days(slip.payable_days)}) ÷ ${slip.pay_basis_days} days. Loss of pay this month: ${money(slip.lop_amount)}.`,
       `Loss-of-pay days = absent days + ${r.half_day_lop ?? 0.5} per half day + unpaid leave + ${r.late_deduction_days ?? 1} day for every ${r.lates_per_deduction ?? 3} late marks. Approved regularizations count as present; approved paid leave is paid.`,
-      `EPF is 12% of PF wages (earned basic${slip.calc?.structure?.pf_wage_mode === "actual" ? "" : `, capped at ${money(r.pf_wage_ceiling ?? 15000)}`}). Employer 12% = EPS 8.33% on wages up to ${money(r.pf_wage_ceiling ?? 15000)} + EPF balance.`,
-      slip.calc?.esi_applicable ? "ESI applies because the monthly gross is within the ESI wage limit." : `ESI does not apply (monthly gross above ${money(r.esi_wage_limit ?? 21000)}).`,
+      `EPF is 12% of PF wages (${money(slip.pf_wages)}): earned basic + special allowance, at least half of the total pay${slip.calc?.structure?.pf_wage_mode === "actual" ? "" : `, ${limitText}`}. Employer 12% = EPS 8.33% + EPF balance.`,
+      slip.calc?.esi_applicable ? `ESI is ${r.esi_employee_rate ?? 0.75}% of wages (${money(slip.calc.esi_wages)}), which are within the ESI limit of ${money(r.esi_wage_limit ?? 21000)} a month.` : `ESI does not apply (full-month wages above ${money(r.esi_wage_limit ?? 21000)}).`,
       slip.tds ? `TDS is a monthly estimate under the new tax regime on projected annual salary (annual tax ${money(slip.calc?.tds_annual?.total)}).` : null,
       slip.attendance?.offs_unpaid ? `Weekly offs / holidays (${days(slip.attendance.offs_unpaid)}) are not paid: no working day was attended or on paid leave this month.` : null,
       slip.attendance?.has_records === false ? "No attendance was recorded for this month." : null,

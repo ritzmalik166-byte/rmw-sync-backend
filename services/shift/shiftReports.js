@@ -13,7 +13,7 @@ import { pool } from "../../db/connect.js";
 import { lateDaysCoveredByLeave } from "../policy/lateSettlement.js";
 import { POLICY_DEFAULTS } from "../policy/dayRule.js";
 import { loadPolicyDays, ymd } from "../policy/policyDays.js";
-import { computeSalary, money2 } from "../payroll/payrollCalculator.js";
+import { computeSalary, money2, pfLimits } from "../payroll/payrollCalculator.js";
 import { MONTH_NAMES, classifyDays, getSettings, parsePeriod } from "../payroll/payrollService.js";
 import { judgeDay, resolveShift, summarizeDays } from "./shiftRules.js";
 import { loadAssignments, loadPeople, loadShifts } from "./shiftSetup.js";
@@ -168,7 +168,7 @@ export async function salaryFromDays(person, days, input, settings, period) {
   const basis = settings.pay_days_basis === "fixed_30" ? 30 : period.days;
   const lop = money2(t.day_lop + t.late_deduction_days + unpaidAhead);
   const payable = money2(Math.max(0, Math.min(basis, basis - t.not_joined_days - lop)));
-  const c = computeSalary(structure, { payableDays: payable, basisDays: basis }, settings);
+  const c = computeSalary(structure, { payableDays: payable, basisDays: basis, period: { year: period.year, month: period.month } }, settings);
   const n = (k) => Number(structure[k]) || 0;
   return {
     user_id: person.user_id, period_year: period.year, period_month: period.month, period_label: period.label, payslip_no: "Shift based (test)", status: "draft",
@@ -183,7 +183,7 @@ export async function salaryFromDays(person, days, input, settings, period) {
     attendance: { join_date: joinDate, payroll_exception: exempt, has_records: days.some((d) => d.source), short_leave_days: t.short_leave_days, offs_unpaid: t.offs_unpaid, late_leave_days: covered, days: log },
     calc: {
       structure: { effective_from: structure.effective_from, basic: n("basic"), hra: n("hra"), conveyance: n("conveyance"), medical: n("medical"), special_allowance: n("special_allowance"), pf_wage_mode: structure.pf_wage_mode },
-      ratio: c.ratio, esi_applicable: c.esi.esi_applicable, tds_annual: c.tds_annual, rates: settings,
+      ratio: c.ratio, esi_applicable: c.esi.esi_applicable, esi_wages: c.esi.esi_wages, pf_base: c.pf.pf_base, pf_limits: pfLimits(period, settings), gratuity: c.employer.gratuity, tds_annual: c.tds_annual, rates: settings,
     },
   };
 }

@@ -507,7 +507,11 @@ SELECT
   employee_exit_process.action_type AS exit_process_action_type,
   employee_exit_process.application_status AS exit_process_application_status,
 
-  emp_team.team_id as employee_team_id
+  emp_team.team_id as employee_team_id,
+
+  -- active or inactive on the Employees page
+  COALESCE(seen.in_november, 0) AS active_in_november,
+  DATE_FORMAT(seen.last_day, '%Y-%m-%d') AS last_attendance
 
 FROM apt_org_members
 
@@ -555,6 +559,16 @@ AND user_ip_assignments.org_id = apt_org_members.org_id
 LEFT JOIN employee_exit_process
 ON employee_exit_process.employee_id = apt_users.id
 AND employee_exit_process.org_id = apt_org_members.org_id
+
+LEFT JOIN (
+  SELECT user_id, org_id, MAX(attendance_date) AS last_day,
+    MAX(attendance_date BETWEEN '2026-11-01' AND '2026-11-30') AS in_november
+  FROM attendance
+  WHERE check_in IS NOT NULL
+  GROUP BY user_id, org_id
+) seen
+ON seen.user_id = apt_users.id
+AND seen.org_id = apt_org_members.org_id
 
 LEFT JOIN team_members emp_team 
 ON emp_team.user_id = apt_users.id

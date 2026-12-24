@@ -75,7 +75,7 @@ async function salaryOverview(orgId, userId) {
       pf_employee_rate: settings.pf_employee_rate, pf_employer_rate: settings.pf_employer_rate, eps_rate: settings.eps_rate,
       pf_wage_ceiling: settings.pf_wage_ceiling, edli_rate: settings.edli_rate, pf_admin_rate: settings.pf_admin_rate,
       esi_employee_rate: settings.esi_employee_rate, esi_employer_rate: settings.esi_employer_rate, esi_wage_limit: settings.esi_wage_limit,
-      pt_enabled: settings.pt_enabled, pt_state: settings.pt_state, pt_monthly_amount: settings.pt_monthly_amount,
+      pt_enabled: settings.pt_enabled, tds_enabled: settings.tds_enabled, pt_state: settings.pt_state, pt_monthly_amount: settings.pt_monthly_amount,
       pay_days_basis: settings.pay_days_basis, lates_per_deduction: settings.lates_per_deduction,
       late_deduction_days: settings.late_deduction_days, half_day_lop: settings.half_day_lop,
     },

@@ -20,7 +20,7 @@
 import { pool } from "../../db/connect.js";
 import { loadIdentity, loadMonthDays } from "../../controllers/employee.portal.controller.js";
 import { autoSettle, lateDaysCoveredByLeave } from "../policy/lateSettlement.js";
-import { DEFAULT_SETTINGS, computeSalary, normalizeSettings, previewStructure, splitGross, money2 } from "./payrollCalculator.js";
+import { DEFAULT_SETTINGS, computeSalary, normalizeSettings, pfLimits, previewStructure, splitGross, money2 } from "./payrollCalculator.js";
 
 const db = () => pool.promise();
 const pad = (n) => String(n).padStart(2, "0");
@@ -58,10 +58,8 @@ export function parsePeriod(q) {
 export async function getSettings(orgId) {
   const [[row]] = await db().query("SELECT * FROM payroll_settings WHERE org_id = ?", [orgId]);
   if (row) return normalizeSettings(row);
-  await db().query(
-    "INSERT IGNORE INTO payroll_settings (org_id, late_exempt_emp_codes) VALUES (?, ?)",
-    [orgId, JSON.stringify(DEFAULT_SETTINGS.late_exempt_emp_codes)],
-  );
+  const defaults = { ...DEFAULT_SETTINGS, late_exempt_emp_codes: JSON.stringify(DEFAULT_SETTINGS.late_exempt_emp_codes) };
+  await db().query("INSERT IGNORE INTO payroll_settings SET ?", [{ org_id: orgId, ...defaults }]);
   const [[created]] = await db().query("SELECT * FROM payroll_settings WHERE org_id = ?", [orgId]);
   return normalizeSettings(created);
 }
@@ -459,7 +457,7 @@ export async function computePayslip(orgId, userId, year, month, settingsIn) {
   const basisDays = settings.pay_days_basis === "fixed_30" ? 30 : daysInMonth;
   const lopDays = money2(totals.day_lop + totals.late_deduction_days);
   const payableDays = money2(Math.max(0, Math.min(basisDays, basisDays - totals.not_joined_days - lopDays)));
-  const calc = computeSalary(structure, { payableDays, basisDays }, settings);
+  const calc = computeSalary(structure, { payableDays, basisDays, period: { year, month } }, settings);
   const hasRecords = days.some((d) => d.source);
 
   return {
@@ -514,12 +512,16 @@ export async function computePayslip(orgId, userId, year, month, settingsIn) {
       },
       ratio: calc.ratio,
       esi_applicable: calc.esi.esi_applicable,
+      esi_wages: calc.esi.esi_wages,
+      pf_base: calc.pf.pf_base,
+      pf_limits: pfLimits({ year, month }, settings),
+      gratuity: calc.employer.gratuity,
       tds_annual: calc.tds_annual,
       rates: {
         pf_employee_rate: settings.pf_employee_rate, pf_employer_rate: settings.pf_employer_rate, eps_rate: settings.eps_rate,
-        pf_wage_ceiling: settings.pf_wage_ceiling, edli_rate: settings.edli_rate, pf_admin_rate: settings.pf_admin_rate,
+        pf_wage_ceiling: money2(pfLimits({ year, month }, settings).reduce((a, l) => a + l.ceiling * l.share, 0)), edli_rate: settings.edli_rate, pf_admin_rate: settings.pf_admin_rate,
         esi_employee_rate: settings.esi_employee_rate, esi_employer_rate: settings.esi_employer_rate, esi_wage_limit: settings.esi_wage_limit,
-        pt_enabled: settings.pt_enabled, pt_state: settings.pt_state, pay_days_basis: settings.pay_days_basis,
+        pt_enabled: settings.pt_enabled, tds_enabled: settings.tds_enabled, pt_state: settings.pt_state, pay_days_basis: settings.pay_days_basis,
         lates_per_deduction: settings.lates_per_deduction, late_deduction_days: settings.late_deduction_days,
         half_day_lop: settings.half_day_lop, short_leave_lop: settings.short_leave_lop,
       },

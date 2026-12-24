@@ -12,15 +12,15 @@ const STATEMENTS = [
   `CREATE TABLE IF NOT EXISTS payroll_settings (
     org_id INT NOT NULL PRIMARY KEY,
     -- salary split (of monthly gross)
-    basic_pct DECIMAL(5,2) NOT NULL DEFAULT 50.00,
-    hra_pct_of_basic DECIMAL(5,2) NOT NULL DEFAULT 40.00,
-    conveyance_fixed DECIMAL(10,2) NOT NULL DEFAULT 1600.00,
-    medical_fixed DECIMAL(10,2) NOT NULL DEFAULT 1250.00,
+    basic_pct DECIMAL(13,10) NOT NULL DEFAULT 50.5581395349,
+    hra_pct_of_rest DECIMAL(5,2) NOT NULL DEFAULT 50.00,
+    conveyance_fixed DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    medical_fixed DECIMAL(10,2) NOT NULL DEFAULT 0.00,
     -- EPF (Employees' Provident Funds Act, 1952)
     pf_employee_rate DECIMAL(5,2) NOT NULL DEFAULT 12.00,
     pf_employer_rate DECIMAL(5,2) NOT NULL DEFAULT 12.00,
     eps_rate DECIMAL(5,2) NOT NULL DEFAULT 8.33,
-    pf_wage_ceiling DECIMAL(10,2) NOT NULL DEFAULT 15000.00,
+    pf_wage_ceiling DECIMAL(10,2) NOT NULL DEFAULT 25000.00,
     edli_rate DECIMAL(5,2) NOT NULL DEFAULT 0.50,
     pf_admin_rate DECIMAL(5,2) NOT NULL DEFAULT 0.50,
     default_pf_wage_mode ENUM('ceiling','actual') NOT NULL DEFAULT 'ceiling',
@@ -34,7 +34,7 @@ const STATEMENTS = [
     pt_state VARCHAR(100) NULL DEFAULT 'Uttar Pradesh',
     pt_monthly_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
     -- Income tax (TDS on salary, section 192) — monthly estimate under the new regime
-    tds_enabled TINYINT(1) NOT NULL DEFAULT 1,
+    tds_enabled TINYINT(1) NOT NULL DEFAULT 0,
     tds_standard_deduction DECIMAL(10,2) NOT NULL DEFAULT 75000.00,
     -- Attendance -> pay
     pay_days_basis ENUM('calendar','fixed_30') NOT NULL DEFAULT 'calendar',
@@ -172,4 +172,10 @@ const STATEMENTS = [
 export async function ensurePayrollSchema() {
   const db = pool.promise();
   for (const sql of STATEMENTS) await db.query(sql);
+  // Tables made before the December 2026 salary rules: HRA was a share of basic, and basic had two decimals.
+  // The values themselves are changed by scripts/apply-salary-rules.mjs.
+  const [cols] = await db.query("SELECT COLUMN_NAME AS name, NUMERIC_SCALE AS digits FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'payroll_settings'");
+  const digits = Object.fromEntries(cols.map((c) => [c.name, Number(c.digits)]));
+  if (digits.basic_pct < 10) await db.query("ALTER TABLE payroll_settings MODIFY basic_pct DECIMAL(13,10) NOT NULL DEFAULT 50.5581395349");
+  if (!("hra_pct_of_rest" in digits)) await db.query("ALTER TABLE payroll_settings ADD COLUMN hra_pct_of_rest DECIMAL(5,2) NOT NULL DEFAULT 50.00 AFTER basic_pct");
 }
