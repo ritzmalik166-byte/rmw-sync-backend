@@ -53,6 +53,17 @@ function shouldUseMysqlForManageAttendance() {
   return shouldPreferMysqlBiometric();
 }
 
+/** Marks who counts as active: a punch in November 2026, the same rule as the Employees page (user.controller.js). */
+async function markActiveEmployees(orgId, employees) {
+  const [rows] = await pool.promise().query(
+    `SELECT DISTINCT user_id FROM attendance
+     WHERE org_id = ? AND check_in IS NOT NULL AND attendance_date BETWEEN '2026-11-01' AND '2026-11-30'`,
+    [orgId],
+  );
+  const active = new Set(rows.map((r) => Number(r.user_id)));
+  return employees.map((e) => ({ ...e, active_in_november: active.has(Number(e.user_id ?? e.employee_id)) }));
+}
+
 async function resolveMappingForCode(orgId, employeeCode) {
   const [rows] = await pool.promise().query(
     `SELECT m.user_id, m.employee_name, u.user_name
@@ -705,7 +716,7 @@ export const getBiometricManageAttendanceController = async (req, res) => {
           selectedYear,
         ));
 
-    let employees = result.employees_attendance_data;
+    let employees = await markActiveEmployees(orgId, result.employees_attendance_data);
     if (statusFilter) {
       employees = employees.filter(
         (row) =>
@@ -740,7 +751,7 @@ export const getBiometricManageAttendanceController = async (req, res) => {
           selectedMonth,
           selectedYear,
         ));
-        let employees = result.employees_attendance_data;
+        let employees = await markActiveEmployees(orgId, result.employees_attendance_data);
         if (statusFilter) {
           employees = employees.filter(
             (row) =>
