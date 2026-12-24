@@ -65,6 +65,18 @@ const sharedMysqlOptions = {
   keepAliveInitialDelay: 10_000,
 };
 
+/**
+ * MySQL 8 is stricter by default than the MariaDB this was built on (ONLY_FULL_GROUP_BY, STRICT_TRANS_TABLES).
+ * Set per connection, so other databases on the same server are not affected.
+ */
+const SESSION_SQL_MODE = "NO_ZERO_IN_DATE,NO_ZERO_DATE,NO_ENGINE_SUBSTITUTION";
+
+function applySessionSqlMode(connection) {
+  connection.query("SET SESSION sql_mode = ?", [SESSION_SQL_MODE], (err) => {
+    if (err) console.error("[mysql] could not set sql_mode:", err.message);
+  });
+}
+
 function isRecoverableConnectionError(err) {
   if (!err) return false;
   const code = err.code;
@@ -99,6 +111,7 @@ export const pool = mysql.createPool({
 
 pool.on("connection", (connection) => {
   attachPoolConnectionErrorHandler(connection);
+  applySessionSqlMode(connection);
 });
 
 pool.on("error", (err) => {
@@ -114,6 +127,7 @@ function connectUnderlying(callback) {
     if (err) {
       console.error("[mysql] connect error:", err.message);
     } else {
+      applySessionSqlMode(underlyingConn);
       // console.log("Connected to database ✅");
     }
     if (typeof callback === "function") callback(err);

@@ -62,6 +62,7 @@ import myProfileRoutes from "./routes/my.profile.routes.js";
 import { ensureProfileSchema } from "./db/ensureProfileSchema.js";
 import mobileAuthRoutes from "./routes/mobile.auth.routes.js";
 import { ensureMobileSchema } from "./db/ensureMobileSchema.js";
+import { ensureLoginOtpSchema } from "./db/ensureLoginOtpSchema.js";
 import orgStructureRoutes from "./routes/org.structure.routes.js";
 import orgPositionsRoutes from "./routes/org.positions.routes.js";
 import { ensureOrgStructureSchema } from "./db/ensureOrgStructureSchema.js";
@@ -80,6 +81,7 @@ const allowedOrigins = [
   "http://localhost:3000",
   "http://localhost:3001",
   "https://atp-client.vercel.app",
+  "https://hr.ritzmediaworld.com",
   "capacitor://localhost",
   "http://localhost",
   "https://localhost",
@@ -243,6 +245,7 @@ socket_server.listen(PORT, async () => {
     ["asset management schema", ensureAssetManagementSchema],
     ["profile schema", ensureProfileSchema],
     ["mobile schema", ensureMobileSchema],
+    ["login otp schema", ensureLoginOtpSchema],
     ["org structure schema", ensureOrgStructureSchema],
     ["task schema", ensureTaskSchema],
     ["shift schema", ensureShiftSchema],

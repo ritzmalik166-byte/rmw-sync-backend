@@ -79,20 +79,14 @@ const employee_feature_checker = (
         return next();
       }
 
-      const userRole = String(req.user?.user_role_name || "")
-        .trim()
-        .toLowerCase();
-      if (userRole === "admin" || userRole === "hr") {
-        return next();
-      }
-
-      // HR -> Full Access (checked in DB so a stale token role doesn't block it)
+      // Admin / HR -> Full Access. Always asked from the DB for this organization: the role in the token
+      // may be out of date, or belong to another organization the person is in.
       const [hr_result] = await connection.query(
         `
         SELECT r.id
         FROM apt_user_roles ur
         INNER JOIN apt_roles r ON r.id = ur.role_id AND r.org_id = ur.org_id
-        WHERE ur.user_id = ? AND ur.org_id = ? AND LOWER(r.role_name) = 'hr'
+        WHERE ur.user_id = ? AND ur.org_id = ? AND LOWER(r.role_name) IN ('admin', 'hr')
         `,
         [action_user, org_id]
       );

@@ -1,6 +1,8 @@
 import { Router } from "express";
 import { 
-  user_login_controller
+  send_login_otp_controller,
+  user_login_controller,
+  verify_login_otp_controller
 } from "../controllers/user.controller.js";
 import user_validation_middleware from "../middlewares/user_validation_middleware.js"; 
 import { get_user_controller } from "../controllers/auth.controller.js";
@@ -17,6 +19,8 @@ import { get_left_side_bar_features_controller } from "../controllers/organizati
 const router = Router();
 
 router.post("/login", user_login_controller); // :: Tested and Working Fine ::
+router.post("/login/send-otp", send_login_otp_controller);
+router.post("/login/verify-otp", verify_login_otp_controller);
 
 router.get("/get-me", user_validation_middleware, get_user_controller);
 

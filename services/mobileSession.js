@@ -7,6 +7,7 @@ import crypto from "crypto";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import { pool } from "../db/connect.js";
+import { otpEnabled, startLogin, verifyLoginOtp } from "./loginOtp.js";
 
 const db = () => pool.promise();
 export const ACCESS_SECONDS = 15 * 60;
@@ -59,9 +60,14 @@ async function organizationsOf(userId) {
   return rows.filter((r) => !seen.has(r.org_id) && seen.add(r.org_id)).map((r) => ({ ...r, is_owner: Boolean(r.is_owner) }));
 }
 
-async function describe(user, sid) {
-  const organizations = await organizationsOf(user.id);
+async function activeOrganizations(userId) {
+  const organizations = await organizationsOf(userId);
   if (!organizations.length) throw fail(403, "Your account is not active in any organization. Please contact HR.", "no_organization");
+  return organizations;
+}
+
+async function describe(user, sid) {
+  const organizations = await activeOrganizations(user.id);
   const first = organizations[0];
   const access_token = jwt.sign(
     { user_id: user.id, user_email: user.user_email, user_role_id: first.role_id, user_role_name: first.role_name, sid, client: "mobile" },
@@ -74,6 +80,7 @@ async function describe(user, sid) {
 
 // ---------------------------------------------------------------- sign in, refresh, sign out
 
+/** Checks the password. Answers with a login token for the code step, or with the session when codes are switched off. */
 export async function signIn({ email, password, device }, address) {
   const name = typeof email === "string" ? email.trim().toLowerCase() : "";
   if (!name || typeof password !== "string" || !password) throw fail(400, "Enter your email and password.");
@@ -87,9 +94,19 @@ export async function signIn({ email, password, device }, address) {
   if (!user || !right) throw fail(401, "The email or password is not right.", "wrong_password");
   if (Number(user.is_super_admin) === 1) throw fail(403, "This account can only be used on the website.", "web_only");
 
+  await activeOrganizations(user.id);
+  failures.delete(key);
+  return otpEnabled() ? startLogin(user, "mobile") : openSession(user, device);
+}
+
+/** The code sent by SMS or email opens the session. */
+export async function verifySignIn({ login_token, otp, device }) {
+  return openSession(await verifyLoginOtp({ login_token, otp }, "mobile"), device);
+}
+
+async function openSession(user, device) {
   const sid = crypto.randomUUID();
   const session = await describe(user, sid);
-  failures.delete(key);
   const refresh_token = crypto.randomBytes(48).toString("base64url");
   await db().query(
     `INSERT INTO mobile_sessions (id, user_id, refresh_hash, password_mark, device_name, platform, app_version, expires_at)

@@ -2,6 +2,7 @@ import db, { pool } from "../db/connect.js";
 import { hasFeatureGrant } from "../helper/feature_grant.js";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
+import { otpEnabled, sendLoginOtp, startLogin, verifyLoginOtp } from "../services/loginOtp.js";
 import dotenv from "dotenv";
 import uploadToCloudinary, {
   destroyFromCloudinary,
@@ -318,111 +319,91 @@ export const user_register_controller = async (req, res) => {
   }
 };
 
+const SESSION_LIFETIME = "1d";
+
+/** Signs the session token. Answers { status, body } so a missing role is reported the same way at every login step. */
+const create_session_token = async (user) => {
+  const no_role = (status, message) => ({ status, body: { message, user_id: user.id } });
+  const sign = (user_role_id, user_role_name) =>
+    jwt.sign(
+      { user_id: user.id, user_email: user.user_email, user_role_id, user_role_name },
+      process.env.JWT_SECRET,
+      { expiresIn: SESSION_LIFETIME },
+    );
+  const success = (token) => ({ status: 200, body: { message: "Login successful", token } });
+
+  // Platform super admin :: not tied to any organization role
+  if (Number(user.is_super_admin) === 1) return success(sign(null, "super_admin"));
+
+  let result;
+  try {
+    [result] = await db.promise().query("SELECT * FROM apt_user_roles WHERE user_id = ?", [user.id]);
+  } catch (err) {
+    console.error("Error fetching user role: ", err);
+    return no_role(500, "Error fetching user role");
+  }
+  if (result.length === 0) return no_role(404, "User role not found");
+  const user_role_id = result[0].role_id;
+
+  try {
+    [result] = await db.promise().query("SELECT * FROM apt_roles WHERE id = ?", [user_role_id]);
+  } catch (err) {
+    console.error("Error fetching user role name: ", err);
+    return no_role(500, "Error fetching user role name");
+  }
+  if (result.length === 0) return no_role(404, "User role name not found");
+
+  return success(sign(user_role_id, result[0].role_name));
+};
+
+const login_error = (res, error) => {
+  if (error.status) return res.status(error.status).json({ message: error.message, code: error.code });
+  console.error("Error logging in user: ", error);
+  return res.status(500).json({ message: "Error logging in user" });
+};
+
+// Step 1 :: password. Answers with a login_token and where a code can be sent, not with a session.
 export const user_login_controller = async (req, res) => {
   try {
-    const { email, password } = req.body;
+    const { email, password } = req.body ?? {};
     if (!email || !password) {
       return res.status(400).json({ message: "All fields are required" });
     }
 
-    const check_user_exists_query =
-      "SELECT * FROM apt_users WHERE user_email = ?";
-
-    let result;
-    try {
-      [result] = await db.promise().query(check_user_exists_query, [email]);
-    } catch (err) {
-      console.error("Error checking user exists: ", err);
-      return res.status(500).json({ message: "Error checking user exists" });
-    }
-
-    if (result.length === 0) {
-      return res.status(401).json({ message: "Invalid credentials" });
-    }
-
+    const [result] = await db.promise().query("SELECT * FROM apt_users WHERE user_email = ?", [email]);
     const user = result[0];
-    const is_password_valid = await bcrypt.compare(
-      password,
-      user.user_password,
-    );
-    if (!is_password_valid) {
+    if (!user || !(await bcrypt.compare(password, user.user_password))) {
       return res.status(401).json({ message: "Invalid credentials" });
     }
 
-    // Platform super admin :: not tied to any organization role
-    if (Number(user.is_super_admin) === 1) {
-      const super_admin_token = jwt.sign(
-        {
-          user_id: user.id,
-          user_email: user.user_email,
-          user_role_id: null,
-          user_role_name: "super_admin",
-        },
-        process.env.JWT_SECRET,
-        { expiresIn: "30d" },
-      );
-      return res
-        .status(200)
-        .json({ message: "Login successful", token: super_admin_token });
-    }
+    // Checked before the code, so someone without a role is sent on to create their organization
+    const session = await create_session_token(user);
+    if (session.status !== 200 || !otpEnabled()) return res.status(session.status).json(session.body);
 
-    // Fetch User Role ID
-    const fetch_user_role_query =
-      "SELECT * FROM apt_user_roles WHERE user_id = ?";
-    try {
-      [result] = await db.promise().query(fetch_user_role_query, [user.id]);
-    } catch (err) {
-      console.error("Error fetching user role: ", err);
-      return res
-        .status(500)
-        .json({ message: "Error fetching user role", user_id: user.id });
-    }
-
-    if (result.length === 0) {
-      return res
-        .status(404)
-        .json({ message: "User role not found", user_id: user.id });
-    }
-
-    const user_role = result[0];
-    const user_role_id = user_role.role_id;
-
-    // Fetch User Role Name
-    const fetch_user_role_name_query = "SELECT * FROM apt_roles WHERE id = ?";
-    try {
-      [result] = await db
-        .promise()
-        .query(fetch_user_role_name_query, [user_role_id]);
-    } catch (err) {
-      console.error("Error fetching user role name: ", err);
-      return res.status(500).json({
-        message: "Error fetching user role name",
-        user_id: user.id,
-      });
-    }
-
-    if (result.length === 0) {
-      return res.status(404).json({
-        message: "User role name not found",
-        user_id: user.id,
-      });
-    }
-
-    const user_role_name = result[0].role_name;
-
-    const user_for_token = {
-      user_id: user.id,
-      user_email: user.user_email,
-      user_role_id: user_role_id,
-      user_role_name: user_role_name,
-    };
-    const token = jwt.sign(user_for_token, process.env.JWT_SECRET, {
-      expiresIn: "30d",
-    });
-    return res.status(200).json({ message: "Login successful", token });
+    return res.status(200).json({ message: "Verification code required", ...startLogin(user, "web") });
   } catch (error) {
-    console.error("Error logging in user: ", error);
-    return res.status(500).json({ message: "Error logging in user" });
+    return login_error(res, error);
+  }
+};
+
+// Step 2 :: send the code to the chosen channel ("sms" or "email")
+export const send_login_otp_controller = async (req, res) => {
+  try {
+    const sent = await sendLoginOtp(req.body, "web");
+    return res.status(200).json({ message: "Code sent", ...sent });
+  } catch (error) {
+    return login_error(res, error);
+  }
+};
+
+// Step 3 :: the right code gives the session token
+export const verify_login_otp_controller = async (req, res) => {
+  try {
+    const user = await verifyLoginOtp(req.body, "web");
+    const session = await create_session_token(user);
+    return res.status(session.status).json(session.body);
+  } catch (error) {
+    return login_error(res, error);
   }
 };
 

@@ -122,14 +122,17 @@ export async function loadAccess(orgId, userId) {
   };
 }
 
-/** For the menus of the signed-in person: their dashboard, and the employee features that are switched off for them. */
+/** For the menus of the signed-in person: their dashboard, the employee features that are switched off for them, and (for the mobile app) the level of each management feature. */
 export async function loadMyAccess(orgId, userId) {
   const conn = pool.promise();
   const catalog = await catalogOf(orgId, conn);
   const person = await personOf(orgId, userId, conn);
   if (!person) throw fail(403, "You are not an active member of this organization");
   const state = stateOf(person, (await grantsOf(orgId, conn, userId)).get(person.user_id), catalog);
-  return { dashboard: dashboardOf(person, state, catalog.services), off: catalog.services.filter((s) => s.category === "employee" && !state[s.id] && !(s.id === "my-assets" && state["asset-management"])).map((s) => s.id) }; // both use one page
+  // the route guard lets the owner, admins and HR do everything inside a feature they have
+  const full = person.is_owner || person.roles.includes("admin") || person.roles.includes("hr");
+  const features = Object.fromEntries(managementOn(state, catalog.services).map((s) => [s.id, full ? s.levels.at(-1) : state[s.id]]));
+  return { features, is_admin: person.is_owner || person.roles.includes("admin"), dashboard: dashboardOf(person, state, catalog.services), off: catalog.services.filter((s) => s.category === "employee" && !state[s.id] && !(s.id === "my-assets" && state["asset-management"])).map((s) => s.id) }; // both use one page
 }
 
 /** Adds what the changes bring with them: a page's needs go on with it, and a page goes off when something it needs does. */

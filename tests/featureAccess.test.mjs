@@ -38,7 +38,7 @@ before(async () => {
 test("feature access", { skip }, async (t) => {
   await t.test("a new employee has every employee feature and the employee dashboard", async () => {
     const me = await access.loadMyAccess(ORG, a);
-    assert.deepEqual(me, { dashboard: "employee", off: [] });
+    assert.deepEqual(me, { features: {}, is_admin: false, dashboard: "employee", off: [] });
     const s = await services(a);
     for (const c of catalog) assert.equal(s[c.id], c.category === "employee" ? "full" : null, c.id);
   });
@@ -47,6 +47,7 @@ test("feature access", { skip }, async (t) => {
     let saved = await access.changeAccess(ORG, hr, a, { holidays: "view" });
     assert.equal(saved.dashboard, "management");
     assert.equal(await dashboard(a), "management");
+    assert.deepEqual((await access.loadMyAccess(ORG, a)).features, { holidays: "view" });
     assert.equal(await passes(a, "get-organization-info/home", "read"), true);
     assert.equal(await passes(a, "company-holiday-management/manage-holidays", "read"), true);
     assert.equal(await passes(a, "company-holiday-management/manage-holidays", "update"), false);
