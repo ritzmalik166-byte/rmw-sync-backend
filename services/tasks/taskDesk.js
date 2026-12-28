@@ -9,6 +9,7 @@
  */
 import { pool } from "../../db/connect.js";
 import activity_tracker from "../../helper/activity_tracking.js";
+import { workingSql } from "../org/activity.js";
 import { PERSON_COLUMNS, PERSON_FROM, toPerson } from "../org/people.js";
 import { fail } from "../org/structure.js";
 import { measure } from "./performance.js";
@@ -89,7 +90,7 @@ export async function loadDesk(orgId, userId) {
   const access = await getTaskAccess(orgId, userId);
   const scope = taskScope(access);
   const [[people], [departments], [members], [teams], [memberships], [tasks], [[org]]] = await Promise.all([
-    db.query(`SELECT ${PERSON_COLUMNS} ${PERSON_FROM} ORDER BY u.user_name`, [orgId]),
+    db.query(`SELECT ${PERSON_COLUMNS} ${PERSON_FROM} AND ${workingSql("u.id", "om.org_id")} ORDER BY u.user_name`, [orgId]),
     db.query("SELECT id, department_name, manager_id FROM org_departments WHERE org_id = ? ORDER BY department_name", [orgId]),
     db.query("SELECT user_id, department_id FROM org_department_members WHERE org_id = ?", [orgId]),
     db.query("SELECT id, team_name, department_id, admin_id AS lead_id FROM org_teams WHERE org_id = ? AND archived_at IS NULL AND department_id IS NOT NULL ORDER BY team_name", [orgId]),
@@ -241,8 +242,8 @@ async function findAssignees(conn, access, orgId, list) {
     `SELECT u.id, u.user_name, (SELECT d.manager_id FROM org_department_members dm JOIN org_departments d ON d.id = dm.department_id
         JOIN apt_org_members x ON x.user_id = d.manager_id AND x.org_id = d.org_id AND x.is_active = 1
        WHERE dm.user_id = u.id AND dm.org_id = om.org_id AND d.manager_id <> u.id) AS manager_id
-     FROM apt_org_members om JOIN apt_users u ON u.id = om.user_id WHERE om.org_id = ? AND om.is_active = 1 AND om.user_id IN (?)`, [orgId, ids]);
-  if (rows.length !== ids.length) throw fail(400, "One of these people is no longer active in your organization");
+     FROM apt_org_members om JOIN apt_users u ON u.id = om.user_id WHERE om.org_id = ? AND om.is_active = 1 AND ${workingSql("om.user_id", "om.org_id")} AND om.user_id IN (?)`, [orgId, ids]);
+  if (rows.length !== ids.length) throw fail(400, "One of these people is not active in your organization");
   const outside = access.full ? [] : rows.filter((p) => !access.people.includes(p.id));
   if (outside.length) throw fail(403, `${outside.map((p) => p.user_name).join(", ")} ${outside.length === 1 ? "is" : "are"} not in your department`);
   return rows;

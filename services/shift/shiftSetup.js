@@ -1,5 +1,6 @@
 /** Creating shifts and deciding who is on which one. The page behind it: Organization settings > Shifts. */
 import { pool } from "../../db/connect.js";
+import { workingSql } from "../org/activity.js";
 import { getPolicy } from "../policy/attendancePolicy.js";
 import { ymd } from "../policy/policyDays.js";
 import { activeRow, cleanShift, companyDefault, parseDays, resolveShift, rulesForShift } from "./shiftRules.js";
@@ -55,16 +56,16 @@ export async function loadAssignments(orgId) {
   return { rows, byDepartment: group("department_id"), byUser: group("user_id") };
 }
 
-/** Active members with their department. The owner runs the company and is not on a shift. */
+/** Members with their department; `working` tells active from inactive people (org/activity.js). The owner runs the company and is not on a shift. */
 export async function loadPeople(orgId, userId = null) {
   const [rows] = await db().query(
-    `SELECT u.id user_id, u.user_name, u.user_image, d.id department_id, d.department_name,
+    `SELECT u.id user_id, u.user_name, u.user_image, d.id department_id, d.department_name, ${workingSql("m.user_id", "m.org_id")} working,
             COALESCE(NULLIF(m.emp_code,''), (SELECT COALESCE(NULLIF(e.employee_code,''), e.device_code) FROM essl_employees e WHERE e.portal_user_id = u.id LIMIT 1)) emp_code
      FROM apt_org_members m JOIN apt_users u ON u.id = m.user_id JOIN apt_organizations o ON o.id = m.org_id
      LEFT JOIN org_department_members dm ON dm.user_id = u.id AND dm.org_id = m.org_id
      LEFT JOIN org_departments d ON d.id = dm.department_id
      WHERE m.org_id = ? AND m.is_active = 1 AND o.owner_id <> u.id ${userId ? "AND u.id = ?" : ""} ORDER BY u.user_name, u.id`, userId ? [orgId, userId] : [orgId]);
-  return rows;
+  return rows.map((r) => ({ ...r, working: Boolean(r.working) }));
 }
 
 const nextRow = (rows, today) => {
@@ -79,7 +80,7 @@ export async function getSetup(orgId) {
     loadShifts(orgId), loadAssignments(orgId), loadPeople(orgId),
     db().query("SELECT id, department_name FROM org_departments WHERE org_id = ? ORDER BY department_name", [orgId]),
   ]);
-  const members = people.map((p) => {
+  const members = people.filter((p) => p.working).map((p) => {
     const own = byUser.get(p.user_id);
     return { ...p, ...resolveShift(today, { own, department: byDepartment.get(p.department_id) }), next: nextRow(own, today) };
   });

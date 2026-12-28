@@ -13,6 +13,7 @@
  */
 import { pool } from "../../db/connect.js";
 import { getSocketIo } from "../../sockets/io.instance.js";
+import { workingSql } from "./activity.js";
 import { PERSON_COLUMNS, PERSON_FROM, toPerson } from "./people.js";
 
 export const fail = (status, message) => Object.assign(new Error(message), { status });
@@ -46,17 +47,18 @@ export async function getAccess(orgId, userId, conn = pool.promise()) {
 
 // ---------------------------------------------------------------- reading
 
-/** Everyone, the departments and the teams. Open to every active member. */
+/** Everyone who is active (activity.js), the departments and the teams. Open to every active member. */
 export async function loadStructure(orgId) {
   const db = pool.promise();
   const [[people], [departments], [department_members], [teams], [memberships]] = await Promise.all([
-    db.query(`SELECT ${PERSON_COLUMNS} ${PERSON_FROM} ORDER BY u.user_name`, [orgId]),
+    db.query(`SELECT ${PERSON_COLUMNS} ${PERSON_FROM} AND ${workingSql("u.id", "om.org_id")} ORDER BY u.user_name`, [orgId]),
     db.query("SELECT id, department_name, department_info, manager_id FROM org_departments WHERE org_id = ? ORDER BY department_name", [orgId]),
     db.query("SELECT user_id, department_id FROM org_department_members WHERE org_id = ? ORDER BY joined_at, id", [orgId]),
     db.query("SELECT id, team_name, team_info, admin_id AS lead_id, department_id FROM org_teams WHERE org_id = ? AND archived_at IS NULL ORDER BY team_name", [orgId]),
     db.query("SELECT user_id, team_id FROM team_members WHERE org_id = ? AND leave_date IS NULL ORDER BY joined_date, id", [orgId]),
   ]);
-  return { people: people.map(toPerson), departments, department_members, teams, memberships };
+  const shown = new Set(people.map((p) => p.user_id)), listed = (m) => shown.has(m.user_id);
+  return { people: people.map(toPerson), departments, department_members: department_members.filter(listed), teams, memberships: memberships.filter(listed) };
 }
 
 /** Newest first. HR and admins see every change, a manager the changes in their own departments. */

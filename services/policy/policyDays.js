@@ -190,7 +190,7 @@ export async function applyPolicyToManageList(orgId, result) {
     const past = [...days.values()].filter((d) => d.date <= today);
     const count = (fn) => past.filter(fn).length;
     const status = rowStatus(day);
-    if (r.is_active_employee !== false) {
+    if (r.is_active_employee !== false && r.working !== false) {
       if (day.status === "present" || day.status === "half_day") head.present += 1;
       if (status === "absent") head.absent += 1;
       if (day.check_in && !day.is_late) head.onTime += 1;

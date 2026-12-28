@@ -173,14 +173,15 @@ const canEdit = (req) => !req.feature_access || req.feature_access.granted_permi
 export const listEmployees = async (req, res) => {
   try {
     const [employees, months] = await Promise.all([listEmployeesWithStructures(req.org_id), listOrgMonths(req.org_id)]);
-    const withStructure = employees.filter((e) => e.structure);
+    // the totals are about active people; the page lists the inactive ones on their own tab
+    const active = employees.filter((e) => e.working), withStructure = active.filter((e) => e.structure);
     const sum = (k) => withStructure.reduce((a, e) => a + (e.summary?.[k] || 0), 0);
     return res.json({
       success: true,
       data: {
         employees,
         totals: {
-          employees: employees.length,
+          employees: active.length,
           with_structure: withStructure.length,
           monthly_gross: withStructure.reduce((a, e) => a + e.structure.monthly_gross, 0),
           net_take_home: sum("net_take_home"),

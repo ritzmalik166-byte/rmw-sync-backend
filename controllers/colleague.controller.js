@@ -4,6 +4,7 @@
  * Private details (phone, employee code, salary, attendance) are deliberately not returned.
  */
 import { pool } from "../db/connect.js";
+import { workingSql } from "../services/org/activity.js";
 import { PERSON_COLUMNS, PERSON_FROM, toPerson } from "../services/org/people.js";
 import { loadStructure } from "../services/org/structure.js";
 
@@ -49,7 +50,7 @@ export const getColleague = async (req, res) => {
 export const getTaskAssigners = async (req, res) => {
   try {
     const [rows] = await db().query(
-      `SELECT ${PERSON_COLUMNS} ${PERSON_FROM} AND u.id <> ? AND (
+      `SELECT ${PERSON_COLUMNS} ${PERSON_FROM} AND ${workingSql("u.id", "om.org_id")} AND u.id <> ? AND (
          o.owner_id = u.id
          OR EXISTS (SELECT 1 FROM apt_user_roles ur JOIN apt_roles r ON r.id = ur.role_id AND r.org_id = ur.org_id
                      WHERE ur.user_id = u.id AND ur.org_id = om.org_id AND LOWER(r.role_name) IN ('admin', 'hr'))

@@ -21,6 +21,8 @@ before(async () => {
   const staff = await all(`SELECT ur.user_id AS id FROM apt_user_roles ur JOIN apt_roles r ON r.id = ur.role_id WHERE r.role_name = 'employee' AND ur.org_id = ?
     AND ur.user_id NOT IN (SELECT employee_id FROM org_employee_sub_features_access) AND ur.user_id NOT IN (SELECT user_id FROM apt_user_designations) ORDER BY ur.user_id LIMIT 4`, ORG);
   [granted, a, b, c] = staff.map((s) => s.id);
+  // only people who punched in since 1 November count as active
+  await all(`INSERT IGNORE INTO attendance (org_id, user_id, user_email, attendance_date, check_in) SELECT ?, id, user_email, '2026-11-02', '2026-11-02 09:30:00' FROM apt_users WHERE id IN (?)`, ORG, [hr, granted, a, b, c]);
   const [f] = await all("SELECT id FROM apt_features WHERE feature_val = 'employees-roles-management'");
   await all("INSERT INTO org_employee_feature_access (employee_id, org_id, feature_id, access_permission) VALUES (?, ?, ?, 1)", granted, ORG, f.id);
   await all(`INSERT INTO org_employee_sub_features_access (employee_id, org_id, feature_id, sub_feature_id, feature_access, access_permission)

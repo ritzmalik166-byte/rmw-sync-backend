@@ -1,3 +1,4 @@
+import { workingSql } from "../../services/org/activity.js";
 import { pool } from "../../db/connect.js";
 import { isEmployeeExists } from "../../helper/employee_checker.js";
 import errorHandling from "../../utils/error.handling.js";
@@ -83,6 +84,7 @@ export const get_all_assigned_dashboards_to_employee = async (req, res) => {
         AND dm.org_id = om.org_id
       WHERE om.org_id = ?
         AND om.is_active = 1
+        AND ${workingSql("om.user_id", "om.org_id")}
         AND u.id <> org.owner_id
       ORDER BY u.user_name ASC, u.id ASC
       `,

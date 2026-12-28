@@ -1,3 +1,4 @@
+import { workingSql } from "../services/org/activity.js";
 import { pool } from "../db/connect.js";
 
 const INSERT_ACTIVITY_SQL = `INSERT INTO apt_user_activity_logs
@@ -131,7 +132,7 @@ function normalizeOptionalName(raw) {
 /**
  * GET `/management-employees?org_id=&page=&limit=`
  *
- * Returns organization members from `apt_org_members` + user profile (`apt_users`)
+ * Returns the active organization members (services/org/activity.js) from `apt_org_members` + user profile (`apt_users`)
  * with assigned roles from `apt_user_roles` joined to `apt_roles` for this org.
  */
 export const get_all_management_employees_controller = async (req, res) => {
@@ -148,7 +149,7 @@ export const get_all_management_employees_controller = async (req, res) => {
     const { page, limit, offset } = parsePagination(req.query);
 
     const [[countRow]] = await pool.promise().query(
-      `SELECT COUNT(*) AS total FROM apt_org_members WHERE org_id = ?`,
+      `SELECT COUNT(*) AS total FROM apt_org_members om INNER JOIN apt_users u ON u.id = om.user_id WHERE om.org_id = ? AND om.is_active = 1 AND ${workingSql("om.user_id", "om.org_id")}`,
       [org_id],
     );
     const total = Number(countRow?.total ?? 0);
@@ -158,7 +159,7 @@ export const get_all_management_employees_controller = async (req, res) => {
       `SELECT om.user_id AS user_id
        FROM apt_org_members om
        INNER JOIN apt_users u ON u.id = om.user_id
-       WHERE om.org_id = ?
+       WHERE om.org_id = ? AND om.is_active = 1 AND ${workingSql("om.user_id", "om.org_id")}
        ORDER BY u.user_name ASC
        LIMIT ? OFFSET ?`,
       [org_id, limit, offset],

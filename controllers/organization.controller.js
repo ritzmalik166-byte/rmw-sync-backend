@@ -1,3 +1,4 @@
+import { workingSql } from "../services/org/activity.js";
 import { pool as db } from "../db/connect.js";
 import features_overrides from "../helper/features_overrides.js";
 import get_all_feature_access_of_org from "../helper/get_all_feature_access_of_org.js";
@@ -829,6 +830,7 @@ export const get_all_employees_with_accessible_features_and_sub_features_info_co
           AND osfa.parent_feature_id = f.id
         WHERE om.org_id = ?
           AND om.is_active = 1
+          AND ${workingSql("om.user_id", "om.org_id")}
           AND u.id <> org.owner_id
           AND u.id <> ?
           AND (f.id IS NULL OR ofa.feature_id IS NOT NULL)

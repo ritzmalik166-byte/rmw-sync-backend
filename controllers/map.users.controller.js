@@ -1,3 +1,4 @@
+import { workingSql } from "../services/org/activity.js";
 import { pool } from "../db/connect.js";
 
 export const mapUsers = async (req, res) => {
@@ -78,6 +79,7 @@ export const getUsersForMapping = async (req, res) => {
          om.org_id,
          om.emp_code,
          om.is_active,
+         ${workingSql("om.user_id", "om.org_id")} AS working,
          om.created_at AS member_since,
          u.user_name,
          u.user_email,

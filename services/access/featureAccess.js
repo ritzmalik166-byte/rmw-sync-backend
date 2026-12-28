@@ -10,6 +10,7 @@
  */
 import { pool } from "../../db/connect.js";
 import { CATALOG, DASHBOARD_GRANT, LEVELS, NOT_OFFERED } from "../../config/accessCatalog.js";
+import { isWorking, workingSql } from "../org/activity.js";
 import { PERSON_COLUMNS, PERSON_FROM, toPerson } from "../org/people.js";
 
 export const fail = (status, message) => Object.assign(new Error(message), { status });
@@ -114,7 +115,7 @@ export async function loadAccess(orgId, userId) {
   const catalog = await catalogOf(orgId, conn);
   const actor = await actorOf(orgId, userId, conn, catalog);
   if (!actor.can_view) throw fail(403, "You do not have access to Feature Access");
-  const [[rows], grants] = await Promise.all([conn.query(`SELECT ${PERSON_COLUMNS} ${PERSON_FROM} ORDER BY u.user_name, u.id`, [orgId]), grantsOf(orgId, conn)]);
+  const [[rows], grants] = await Promise.all([conn.query(`SELECT ${PERSON_COLUMNS} ${PERSON_FROM} AND ${workingSql("u.id", "om.org_id")} ORDER BY u.user_name, u.id`, [orgId]), grantsOf(orgId, conn)]);
   return {
     me: { user_id: actor.user_id, can_edit: actor.can_edit, /** null: may give everything */ may_give: actor.full ? null : actor.state },
     services: catalog.services.map(({ id, category, group, label, description, levels, needs, sensitive }) => ({ id, category, group, label, description, levels, needs: needs.filter((n) => catalog.services.some((s) => s.id === n)), sensitive: Boolean(sensitive) })),
@@ -173,6 +174,7 @@ export async function changeAccess(orgId, actorId, targetId, changes) {
     if (!actor.can_edit) throw fail(403, "You cannot change who can open which feature");
     const person = await personOf(orgId, target, conn);
     if (!person) throw fail(404, "This person is not an active member of your organization");
+    if (!(await isWorking(orgId, target, conn))) throw fail(403, "This person is inactive, so their access cannot be changed");
     const locked = lockOf(actor, person);
     if (locked) throw fail(403, locked);
 

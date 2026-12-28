@@ -1,3 +1,4 @@
+import { workingSql } from "../org/activity.js";
 import { isUnpaidLeaveType } from "./leaveBalance.js";
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
@@ -15,7 +16,7 @@ export async function peopleWithBalance(conn, orgId, leaveTypeId) {
      JOIN apt_organizations o ON o.id = m.org_id
      LEFT JOIN employee_leave_balance b ON b.id = (
        SELECT MIN(x.id) FROM employee_leave_balance x WHERE x.user_id = m.user_id AND x.org_id = m.org_id AND x.leave_type_id = ?)
-     WHERE m.org_id = ? AND m.is_active = 1 AND m.user_id <> COALESCE(o.owner_id, 0)
+     WHERE m.org_id = ? AND m.is_active = 1 AND ${workingSql("m.user_id", "m.org_id")} AND m.user_id <> COALESCE(o.owner_id, 0)
      ORDER BY u.user_name, u.id`,
     [leaveTypeId, orgId],
   );

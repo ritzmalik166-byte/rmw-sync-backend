@@ -17,6 +17,7 @@
  *
  * A month's payslip exists only once the month is over (from the 1st of the next month).
  */
+import { workingSql } from "../org/activity.js";
 import { pool } from "../../db/connect.js";
 import { loadIdentity, loadMonthDays } from "../../controllers/employee.portal.controller.js";
 import { autoSettle, lateDaysCoveredByLeave } from "../policy/lateSettlement.js";
@@ -790,7 +791,7 @@ export async function listEmployeesWithStructures(orgId) {
   const today = ymd(new Date());
   const settings = await getSettings(orgId);
   const [rows] = await db().query(
-    `SELECT u.id AS user_id, u.user_name, u.user_email, u.user_image, m.emp_code, r.role_name,
+    `SELECT u.id AS user_id, u.user_name, u.user_email, u.user_image, m.emp_code, r.role_name, ${workingSql("m.user_id", "m.org_id")} AS working,
             e.device_code,
             COALESCE((SELECT od.department_name FROM org_department_members dm JOIN org_departments od ON od.id = dm.department_id
                        WHERE dm.user_id = u.id AND dm.org_id = m.org_id LIMIT 1), d.department_name) AS department_name,
@@ -819,6 +820,7 @@ export async function listEmployeesWithStructures(orgId) {
       user_name: row.user_name,
       user_email: row.user_email,
       user_image: row.user_image,
+      working: Boolean(row.working),
       emp_code: row.emp_code || row.device_code || null,
       role_name: row.role_name,
       department_name: row.department_name && row.department_name !== "Default" ? row.department_name : null,

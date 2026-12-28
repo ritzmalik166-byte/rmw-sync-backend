@@ -1,3 +1,4 @@
+import { ACTIVE_SINCE, workingIds } from "../services/org/activity.js";
 import { pool } from "../db/connect.js";
 import { testMssqlConnection } from "../db/connect_mssql.js";
 import {
@@ -53,15 +54,14 @@ function shouldUseMysqlForManageAttendance() {
   return shouldPreferMysqlBiometric();
 }
 
-/** Marks who counts as active: a punch in November 2026, the same rule as the Employees page (user.controller.js). */
-async function markActiveEmployees(orgId, employees) {
-  const [rows] = await pool.promise().query(
-    `SELECT DISTINCT user_id FROM attendance
-     WHERE org_id = ? AND check_in IS NOT NULL AND attendance_date BETWEEN '2026-11-01' AND '2026-11-30'`,
-    [orgId],
-  );
-  const active = new Set(rows.map((r) => Number(r.user_id)));
-  return employees.map((e) => ({ ...e, active_in_november: active.has(Number(e.user_id ?? e.employee_id)) }));
+/** Marks who counts as active (services/org/activity.js). Done before the totals, which count active people only. */
+async function markWorking(orgId, result) {
+  const active = await workingIds(orgId);
+  // a punch the machine has but MySQL does not have yet counts too
+  const punched = (e) => Boolean(e.attendance_check_in_time) && String(result.selected_date) >= ACTIVE_SINCE;
+  const employees = result.employees_attendance_data.map((e) => ({ ...e, working: active.has(Number(e.user_id ?? e.employee_id)) || punched(e) }));
+  const total = employees.filter((e) => e.working).length;
+  return { ...result, header_data: { ...result.header_data, total_company_employees: total, inactive_company_employees: employees.length - total }, employees_attendance_data: employees };
 }
 
 async function resolveMappingForCode(orgId, employeeCode) {
@@ -702,7 +702,7 @@ export const getBiometricManageAttendanceController = async (req, res) => {
     const statusFilter = String(req.query.status || "").trim().toLowerCase();
 
     const useMysql = shouldUseMysqlForManageAttendance();
-    const result = await applyPolicyToManageList(orgId, useMysql
+    const result = await applyPolicyToManageList(orgId, await markWorking(orgId, useMysql
       ? await fetchMysqlManageAttendance(
           orgId,
           selectedDate,
@@ -714,9 +714,9 @@ export const getBiometricManageAttendanceController = async (req, res) => {
           selectedDate,
           selectedMonth,
           selectedYear,
-        ));
+        )));
 
-    let employees = await markActiveEmployees(orgId, result.employees_attendance_data);
+    let employees = result.employees_attendance_data;
     if (statusFilter) {
       employees = employees.filter(
         (row) =>
@@ -745,13 +745,13 @@ export const getBiometricManageAttendanceController = async (req, res) => {
           : new Date().toISOString().slice(0, 10);
         const [selectedYear, selectedMonth] = selectedDate.split("-").map(Number);
         const statusFilter = String(req.query.status || "").trim().toLowerCase();
-        const result = await applyPolicyToManageList(orgId, await fetchMysqlManageAttendance(
+        const result = await applyPolicyToManageList(orgId, await markWorking(orgId, await fetchMysqlManageAttendance(
           orgId,
           selectedDate,
           selectedMonth,
           selectedYear,
-        ));
-        let employees = await markActiveEmployees(orgId, result.employees_attendance_data);
+        )));
+        let employees = result.employees_attendance_data;
         if (statusFilter) {
           employees = employees.filter(
             (row) =>

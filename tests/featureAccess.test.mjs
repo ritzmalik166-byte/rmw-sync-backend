@@ -32,6 +32,8 @@ before(async () => {
   [hr] = await role("hr", 1);
   [manager] = await role("manager", 1);
   [a, b] = await role("employee", 2);
+  // only people who punched in since 1 November count as active
+  await all(`INSERT IGNORE INTO attendance (org_id, user_id, user_email, attendance_date, check_in) SELECT ?, id, user_email, '2026-11-02', '2026-11-02 09:30:00' FROM apt_users WHERE id IN (?)`, ORG, [hr, manager, a, b]);
   for (const t of ["org_employee_sub_features_access", "org_employee_feature_access", "dashboard_management"]) await all(`DELETE FROM ${t} WHERE employee_id IN (?)`, [a, b]);
 });
 

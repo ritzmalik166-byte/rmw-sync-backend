@@ -71,7 +71,7 @@ export async function monthDays(orgId, people, period) {
   return { rows, policy, firstDays };
 }
 
-const publicPerson = (p) => ({ user_id: p.user_id, user_name: p.user_name, user_image: p.user_image, emp_code: p.emp_code, department_id: p.department_id, department_name: p.department_name });
+const publicPerson = (p) => ({ working: p.working, user_id: p.user_id, user_name: p.user_name, user_image: p.user_image, emp_code: p.emp_code, department_id: p.department_id, department_name: p.department_name });
 const differs = (d) => Boolean(d.current) && (d.current.status !== d.status || Boolean(d.current.is_late) !== Boolean(d.is_late));
 
 /** The punches do not fit the shift: weekly offs were worked while working days were missed. HR should check the shift. */

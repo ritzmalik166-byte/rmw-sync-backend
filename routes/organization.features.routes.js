@@ -24,6 +24,7 @@ import {
 
 import req_sender_auth from "../middlewares/req_sender_auth.js";
 import user_membership_checker from "../middlewares/user_membership_checker.js";
+import working_employee_only from "../middlewares/working_employee_only.js";
 import employee_feature_checker from "../middlewares/employee_feature_checker.js";
 
 const router = Router();
@@ -66,6 +67,7 @@ router.post(
     "assign-features-to-the-employee",
     "create",
   ),
+  working_employee_only("user_id"),
   assign_feature_to_employee_controller,
 );
 
@@ -134,6 +136,7 @@ router.patch(
   "/update-feature-of-employee",
   user_validation_middleware,
   employee_feature_checker("employees-features-management", "assign-features-to-the-employee", "update"),
+  working_employee_only("user_id"),
   update_feature_of_employee_controller,
 );
 
@@ -160,6 +163,7 @@ router.post(
   req_sender_auth,
   user_membership_checker,
   employee_feature_checker("employees-features-management", "assign-features-to-the-employee", "create"),
+  working_employee_only("employee_id"),
   assign__feature_access_to_the_employee,
 );
 
@@ -169,6 +173,7 @@ router.post(
   req_sender_auth,
   user_membership_checker,
   employee_feature_checker("employees-features-management", "assign-features-to-the-employee", "create"),
+  working_employee_only("employee_id"),
   assign_features_to_employee_controller,
 );
 
@@ -178,6 +183,7 @@ router.post(
   req_sender_auth,
   user_membership_checker,
   employee_feature_checker("employees-features-management", "assign-features-to-the-employee", "create"),
+  working_employee_only("employee_id"),
   assign_features_and_sub_features_to_the_employee,
 );
 

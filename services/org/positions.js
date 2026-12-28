@@ -7,10 +7,12 @@
  *   Owner, admin and HR                     everything
  *   People given "Manage Roles"             what their create / update / delete permission says, but never HR or admin access
  *
+ * Inactive people (activity.js) are not listed and cannot be given anything; only their number is told when something they hold is deleted.
  * The code checks the built-in roles by name, so those cannot be renamed or deleted.
  */
 import { pool } from "../../db/connect.js";
 import { getSocketIo } from "../../sockets/io.instance.js";
+import { workingSql } from "./activity.js";
 import { PERSON_COLUMNS, PERSON_FROM, toPerson } from "./people.js";
 import { fail } from "./structure.js";
 
@@ -54,6 +56,10 @@ export async function getAccess(orgId, userId, conn = pool.promise()) {
   return { user_id: me.id, name: me.name, full, read: can("read"), create: can("create"), update: can("update"), delete: can("delete") };
 }
 
+/** How many people hold it who are not in the list: inactive ones, and those who left. */
+const hidden = (kind) => `(SELECT COUNT(DISTINCT h.user_id) FROM ${KINDS[kind].link} h LEFT JOIN apt_org_members hm ON hm.user_id = h.user_id AND hm.org_id = h.org_id AND hm.is_active = 1
+  WHERE h.${KINDS[kind].key} = r.id AND h.org_id = r.org_id AND (hm.id IS NULL OR NOT ${workingSql("h.user_id", "h.org_id")})) AS hidden_holders`;
+
 export async function loadPositions(orgId, userId) {
   const db = pool.promise();
   const me = await getAccess(orgId, userId);
@@ -63,9 +69,9 @@ export async function loadPositions(orgId, userId) {
       `SELECT ${PERSON_COLUMNS}, om.emp_code,
          (SELECT ur.role_id FROM apt_user_roles ur WHERE ur.user_id = u.id AND ur.org_id = om.org_id ORDER BY ur.id LIMIT 1) AS role_id,
          (SELECT ud.designation_id FROM apt_user_designations ud WHERE ud.user_id = u.id AND ud.org_id = om.org_id) AS designation_id
-       ${PERSON_FROM} ORDER BY u.user_name`, [orgId]),
-    db.query("SELECT id, role_name AS name FROM apt_roles WHERE org_id = ? ORDER BY id", [orgId]),
-    db.query("SELECT id, designation_name AS name FROM apt_designations WHERE org_id = ? ORDER BY designation_name", [orgId]),
+       ${PERSON_FROM} AND ${workingSql("u.id", "om.org_id")} ORDER BY u.user_name`, [orgId]),
+    db.query(`SELECT r.id, r.role_name AS name, ${hidden("role")} FROM apt_roles r WHERE r.org_id = ? ORDER BY r.id`, [orgId]),
+    db.query(`SELECT r.id, r.designation_name AS name, ${hidden("designation")} FROM apt_designations r WHERE r.org_id = ? ORDER BY r.designation_name`, [orgId]),
   ]);
   return {
     me, people: people.map(toPerson), designations,
@@ -137,8 +143,8 @@ async function findPeople(ctx, list) {
        (SELECT GROUP_CONCAT(LOWER(r.role_name)) FROM apt_user_roles ur JOIN apt_roles r ON r.id = ur.role_id WHERE ur.user_id = u.id AND ur.org_id = om.org_id) AS roles,
        (SELECT d.designation_name FROM apt_user_designations ud JOIN apt_designations d ON d.id = ud.designation_id WHERE ud.user_id = u.id AND ud.org_id = om.org_id) AS designation
      FROM apt_org_members om JOIN apt_users u ON u.id = om.user_id JOIN apt_organizations o ON o.id = om.org_id
-     WHERE om.org_id = ? AND om.is_active = 1 AND u.id IN (?)`, [ctx.orgId, ids]);
-  if (rows.length !== ids.length) throw fail(400, "One of these people is no longer active in your organization");
+     WHERE om.org_id = ? AND om.is_active = 1 AND ${workingSql("u.id", "om.org_id")} AND u.id IN (?)`, [ctx.orgId, ids]);
+  if (rows.length !== ids.length) throw fail(400, "One of these people is not active in your organization");
   return rows;
 }
 
@@ -200,12 +206,12 @@ export const rename = (orgId, userId, kind, id, { name: raw } = {}) => change(or
 export const remove = (orgId, userId, kind, id, { move_to } = {}) => change(orgId, userId, "delete", async (ctx) => {
   const k = KINDS[kind], item = await find(ctx, kind, id);
   if (kind === "role" && BUILT_IN_ROLES.includes(lower(item.name))) throw fail(403, "Built-in roles cannot be deleted");
-  // members who left count too: deleting the role would silently delete theirs
+  // inactive people and members who left count too: deleting the role would silently delete theirs
   const [holders] = await ctx.conn.query(`SELECT user_id FROM ${k.link} WHERE ${k.key} = ? AND org_id = ?`, [item.id, orgId]);
   if (holders.length && move_to) {
     const target = await find(ctx, kind, move_to);
     if (target.id === item.id) throw fail(400, `Choose a different ${kind}`);
-    const [active] = await ctx.conn.query("SELECT user_id FROM apt_org_members WHERE org_id = ? AND is_active = 1 AND user_id IN (?)", [orgId, holders.map((h) => h.user_id)]);
+    const [active] = await ctx.conn.query(`SELECT om.user_id FROM apt_org_members om WHERE om.org_id = ? AND om.is_active = 1 AND ${workingSql("om.user_id", "om.org_id")} AND om.user_id IN (?)`, [orgId, holders.map((h) => h.user_id)]);
     if (active.length) await give(ctx, kind, await findPeople(ctx, active.map((a) => a.user_id)), target);
     if (kind === "role" && (lower(target.name) === "admin" || (!ctx.actor.full && POWERFUL.includes(lower(target.name))))) throw fail(403, "Choose a different role");
     await ctx.conn.query(`UPDATE ${k.link} SET ${k.key} = ? WHERE ${k.key} = ? AND org_id = ?`, [target.id, item.id, orgId]);

@@ -1,3 +1,4 @@
+import { workingSql } from "../services/org/activity.js";
 import db, { pool } from "../db/connect.js";
 import activity_tracker from "../helper/activity_tracking.js";
 import { isEmployeeExists } from "../helper/employee_checker.js";
@@ -118,6 +119,8 @@ LEFT JOIN apt_user_feature_overrides
   AND apt_user_feature_overrides.org_id = apt_org_members.org_id
 
 WHERE apt_org_members.org_id = ?
+  AND apt_org_members.is_active = 1
+  AND ${workingSql("apt_org_members.user_id", "apt_org_members.org_id")}
 `;
 
     // Step 2: Run query and collect raw rows.
@@ -808,6 +811,8 @@ LEFT JOIN apt_user_feature_overrides
     AND apt_user_feature_overrides.is_allowed = 0
 
 WHERE apt_org_members.org_id = ?
+  AND apt_org_members.is_active = 1
+  AND ${workingSql("apt_org_members.user_id", "apt_org_members.org_id")}
 `;
       const [rows] = await db.promise().query(query, [org_id]);
 

@@ -72,6 +72,11 @@ import shiftAttendanceRoutes from "./routes/shift.attendance.routes.js";
 import { ensureShiftSchema } from "./db/ensureShiftSchema.js";
 import accessControlRoutes from "./routes/access.control.routes.js";
 import { ensureAccessSchema } from "./db/ensureAccessSchema.js";
+import meetingsRoutes from "./routes/meetings.routes.js";
+import { ensureMeetingSchema } from "./db/ensureMeetingSchema.js";
+import { startMeetingAgent } from "./jobs/meeting.agent.js";
+import { proxyMedia } from "./services/meetings/mediaProxy.js";
+import { startMediaServer } from "./services/meetings/mediaServer.js";
 dotenv.config();
 
 const app = express();
@@ -230,6 +235,10 @@ app.use("/api/shift-attendance", shiftAttendanceRoutes);
 // An employee's own contact details, password and photo
 app.use("/api/my-profile", myProfileRoutes);
 
+// Scheduled video meetings
+app.use("/api/meetings", meetingsRoutes);
+proxyMedia(socket_server);
+
 const PORT = Number(process.env.PORT) || 3002;
 socket_server.listen(PORT, async () => {
   // Each step is isolated so a DB being down at boot (e.g. XAMPP MySQL not started yet)
@@ -250,6 +259,7 @@ socket_server.listen(PORT, async () => {
     ["task schema", ensureTaskSchema],
     ["shift schema", ensureShiftSchema],
     ["feature access schema", ensureAccessSchema],
+    ["meeting schema", ensureMeetingSchema],
   ]) {
     try {
       await step();
@@ -273,6 +283,8 @@ socket_server.listen(PORT, async () => {
     startRegularizationAgent();
     startPayrollAgent();
     startMonthEndAgent();
+    startMeetingAgent();
+    startMediaServer(PORT).catch((e) => console.error("[meetings] video server:", e.message));
   } catch (err) {
     console.error("[startup] schema/migration failed:", err.message);
   }

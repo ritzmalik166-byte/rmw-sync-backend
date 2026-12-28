@@ -51,6 +51,8 @@ before(async () => {
        AND NOT EXISTS (SELECT 1 FROM apt_user_roles ur JOIN apt_roles r ON r.id = ur.role_id WHERE ur.user_id = om.user_id AND r.role_name IN ('admin', 'hr'))
      ORDER BY om.user_id LIMIT 5`, ORG, owner, hr)).map((r) => r.id);
   const five = [boss, a, b, boss2, outsider];
+  // only people who punched in since 1 November count as active
+  await all(`INSERT IGNORE INTO attendance (org_id, user_id, user_email, attendance_date, check_in) SELECT ?, id, user_email, '2026-11-02', '2026-11-02 09:30:00' FROM apt_users WHERE id IN (?)`, ORG, [hr, ...five]);
   await all("DELETE FROM org_departments WHERE department_name LIKE 'Task test %'");
   await all("UPDATE org_departments SET manager_id = NULL WHERE manager_id IN (?)", five);
   await all("UPDATE org_teams SET admin_id = ? WHERE admin_id IN (?)", owner, five);

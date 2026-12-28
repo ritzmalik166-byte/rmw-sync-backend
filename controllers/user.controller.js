@@ -1,3 +1,4 @@
+import { workingSql } from "../services/org/activity.js";
 import db, { pool } from "../db/connect.js";
 import { hasFeatureGrant } from "../helper/feature_grant.js";
 import bcrypt from "bcryptjs";
@@ -509,8 +510,8 @@ SELECT
 
   emp_team.team_id as employee_team_id,
 
-  -- active or inactive on the Employees page
-  COALESCE(seen.in_november, 0) AS active_in_november,
+  -- active or inactive, see services/org/activity.js
+  ${workingSql("apt_org_members.user_id", "apt_org_members.org_id")} AS working,
   DATE_FORMAT(seen.last_day, '%Y-%m-%d') AS last_attendance
 
 FROM apt_org_members
@@ -561,8 +562,7 @@ ON employee_exit_process.employee_id = apt_users.id
 AND employee_exit_process.org_id = apt_org_members.org_id
 
 LEFT JOIN (
-  SELECT user_id, org_id, MAX(attendance_date) AS last_day,
-    MAX(attendance_date BETWEEN '2026-11-01' AND '2026-11-30') AS in_november
+  SELECT user_id, org_id, MAX(attendance_date) AS last_day
   FROM attendance
   WHERE check_in IS NOT NULL
   GROUP BY user_id, org_id

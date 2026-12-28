@@ -10,7 +10,8 @@ cloudinary.config({
 const uploadToCloudinary = (
   fileBuffer,
   folder = "mern_uploads",
-  resourceType = "auto"
+  resourceType = "auto",
+  options = {}
 ) => {
 
   return new Promise((resolve, reject) => {
@@ -19,6 +20,7 @@ const uploadToCloudinary = (
       {
         folder,
         resource_type: resourceType,
+        ...options,
       },
 
       (error, result) => {

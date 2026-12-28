@@ -2,6 +2,7 @@
  * The company's asset register: what it owns, who has it, and moving items between people.
  * Every function takes the caller's connection, so one request is saved completely or not at all.
  */
+import { workingSql } from "../org/activity.js";
 import { ASSET_CONDITIONS, ASSET_TYPES } from "../../db/ensureAssetSchema.js";
 
 export const fail = (status, message) => Object.assign(new Error(message), { status });
@@ -54,7 +55,7 @@ export const listPeople = async (conn, orgId) => (await conn.query(
           (SELECT GROUP_CONCAT(DISTINCT r.role_name ORDER BY r.role_name SEPARATOR ', ') FROM apt_user_roles ur JOIN apt_roles r ON r.id = ur.role_id
             WHERE ur.user_id = u.id AND ur.org_id = m.org_id) AS role,
           (SELECT COUNT(*) FROM employee_assets a WHERE a.employee_id = u.id AND a.org_id = m.org_id AND ${HELD}) AS held
-   FROM apt_org_members m JOIN apt_users u ON u.id = m.user_id WHERE m.org_id = ? AND m.is_active = 1 ORDER BY u.user_name, u.id`, [orgId]))[0];
+   FROM apt_org_members m JOIN apt_users u ON u.id = m.user_id WHERE m.org_id = ? AND m.is_active = 1 AND ${workingSql("m.user_id", "m.org_id")} ORDER BY u.user_name, u.id`, [orgId]))[0];
 
 export async function activePerson(conn, orgId, userId, message = "This employee is not active any more") {
   const [[p]] = await conn.query("SELECT u.id, u.user_name AS name FROM apt_org_members m JOIN apt_users u ON u.id = m.user_id WHERE m.org_id = ? AND m.user_id = ? AND m.is_active = 1", [orgId, Number(userId) || 0]);

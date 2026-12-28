@@ -7,6 +7,7 @@ import {
   get_all_assigned_dashboards_to_employee,
   update_dashboard_from_employee,
 } from "../controllers/dashboard/dashboard.controller.js";
+import working_employee_only from "../middlewares/working_employee_only.js";
 import employee_feature_checker from "../middlewares/employee_feature_checker.js";
 
 const router = Router();
@@ -26,6 +27,7 @@ router.post(
   req_sender_auth,
   user_membership_checker,
   employee_feature_checker("dashboard-management", "assign-dashboard-to-employee", "create"),
+  working_employee_only("employee_id"),
   assign_dashboard_to_employee,
 );
 
@@ -35,6 +37,7 @@ router.patch(
   req_sender_auth,
   user_membership_checker,
   employee_feature_checker("dashboard-management", "manage-assigned-dashboards", "update"),
+  working_employee_only("employee_id"),
   update_dashboard_from_employee,
 );
 
