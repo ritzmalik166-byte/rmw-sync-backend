@@ -74,6 +74,13 @@ export async function join(orgId, userId, code, password, hostname) {
   return { url: media.publicUrl(hostname), token: await media.ticket(m.code, me), ...(await state(m, me.user_id)) };
 }
 
+/** A new ticket for somebody whose connection broke. They gave the password already, and were not removed and did not leave since. Opens the room again if the video server was restarted. */
+export async function rejoin(orgId, userId, code, hostname) {
+  const { m, me } = await inside(orgId, userId, code);
+  await media.openRoom(m.code);
+  return { url: media.publicUrl(hostname), token: await media.ticket(m.code, me), ...(await state(m, me.user_id)) };
+}
+
 async function state(m, userId) {
   const [[members], [messages]] = await Promise.all([
     db().query(`${MEMBER} WHERE mm.meeting_id = ? ORDER BY u.user_name`, [m.id]),

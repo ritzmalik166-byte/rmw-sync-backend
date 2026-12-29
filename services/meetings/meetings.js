@@ -232,12 +232,19 @@ export async function sendReminders(now = new Date()) {
   return Promise.all(mails);
 }
 
+const looksEmpty = new Set(); // meeting ids
 /** Meetings nobody ended: closed once their time is over and the room is empty (or after 12 hours when that cannot be checked). */
 export async function closeForgotten(now = new Date()) {
   const [rows] = await db().query("SELECT * FROM meetings WHERE status IN ('scheduled', 'live') AND DATE_ADD(starts_at, INTERVAL duration_min + 30 MINUTE) < ?", [now]);
   for (const m of rows) {
     const over = now.getTime() - new Date(m.starts_at).getTime() - m.duration_min * 60_000 > 12 * 3_600_000;
     const people = await media.present(m.code).catch(() => null);
-    if (people?.length === 0 || (people === null && over)) await endMeeting(m);
+    if (people?.length) looksEmpty.delete(m.id);
+    if (people?.length === 0 && !over && !looksEmpty.has(m.id)) {
+      // people were inside a moment ago: the video server may just have restarted and they are coming back, so look once more in the next round
+      const [[{ inside }]] = await db().query("SELECT COUNT(*) AS inside FROM meeting_members WHERE meeting_id = ? AND in_room = 1", [m.id]);
+      if (inside) { looksEmpty.add(m.id); continue; }
+    }
+    if (people?.length === 0 || (people === null && over)) { looksEmpty.delete(m.id); await endMeeting(m); }
   }
 }

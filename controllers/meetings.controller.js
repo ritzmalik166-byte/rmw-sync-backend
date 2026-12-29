@@ -28,6 +28,7 @@ export const postNoticesRead = handle("readMeetingNotices", (_req, o, u) => meet
 
 export const getRoom = handle("getMeetingRoom", (req, o, u) => room.lookAt(o, u, req.params.code));
 export const postJoin = handle("joinMeeting", (req, o, u) => room.join(o, u, req.params.code, req.body?.password, req.hostname));
+export const postRejoin = handle("rejoinMeeting", (req, o, u) => room.rejoin(o, u, req.params.code, req.hostname));
 export const getState = handle("getMeetingState", (req, o, u) => room.loadState(o, u, req.params.code));
 export const postLeave = handle("leaveMeeting", (req, o, u) => room.leave(o, u, req.params.code));
 export const postMessage = handle("postMeetingMessage", (req, o, u) => room.say(o, u, req.params.code, req.body?.content));

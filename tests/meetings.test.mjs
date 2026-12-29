@@ -7,7 +7,7 @@ import { mailHtml, mailText } from "../services/meetings/notify.js";
 
 const skip = !String(process.env.DB_NAME ?? "").endsWith("_test") && "needs a database whose name ends in _test";
 const ORG = 1, MIN = 60_000;
-let conn, meetings, room, owner, a, b, outsider;
+let conn, meetings, room, media, owner, a, b, outsider;
 const all = async (sql, ...p) => (await conn.query(sql, p))[0];
 const refuses = (promise, status) => assert.rejects(promise, (e) => { assert.equal(e.status, status, e.message); return true; });
 const at = (min) => new Date(Math.floor(Date.now() / 1000) * 1000 + min * MIN);
@@ -34,6 +34,7 @@ before(async () => {
   await ensureMeetingSchema(); // safe to repeat
   meetings = await import("../services/meetings/meetings.js");
   room = await import("../services/meetings/room.js");
+  media = await import("../services/meetings/media.js");
   await all("DELETE FROM meetings");
   [{ owner }] = await all("SELECT owner_id AS owner FROM apt_organizations WHERE id = ?", ORG);
   const { loadMyAccess } = await import("../services/access/featureAccess.js");
@@ -175,6 +176,35 @@ test("the owner decides about sound, camera, screen, files and who stays", { ski
   await room.finish(ORG, owner, m.code);
   await refuses(go(a), 410);
   await refuses(room.say(ORG, a, m.code, "late"), 410);
+});
+
+test("a broken connection gets a new ticket without the password, but not after leaving, being removed or the end", { skip }, async () => {
+  const m = await make(5), go = (u) => room.join(ORG, u, m.code, m.password, "localhost"), again = (u) => room.rejoin(ORG, u, m.code, "localhost");
+  await refuses(again(a), 403); // never gave the password
+  await go(owner); await go(a); await go(b);
+  await room.decide(ORG, owner, m.code, a, "mic_lock");
+  await media.closeRoom(m.code); // as after a restart of the video server
+  const back = await again(a), claims = JSON.parse(Buffer.from(back.token.split(".")[1], "base64url"));
+  assert.equal(claims.sub, String(a));
+  assert.deepEqual(claims.video.canPublishSources, ["camera"]); // what the host decided stays
+  assert.equal(back.me, a);
+  await room.leave(ORG, a, m.code);
+  await refuses(again(a), 403);
+  await room.decide(ORG, owner, m.code, b, "block");
+  await refuses(again(b), 403);
+  await refuses(again(outsider), 403);
+  await room.finish(ORG, owner, m.code);
+  await refuses(again(owner), 410);
+});
+
+test("a restart of the video server does not end a long meeting", { skip }, async () => {
+  const m = await make(5), status = async () => (await meetings.loadMeeting(ORG, owner, m.id)).status;
+  await room.join(ORG, owner, m.code, m.password, "localhost");
+  await all("UPDATE meeting_members SET in_room = 1 WHERE meeting_id = ? AND user_id = ?", m.id, owner);
+  await meetings.closeForgotten(at(70));
+  assert.equal(await status(), "live"); // they may be on their way back
+  await meetings.closeForgotten(at(75));
+  assert.equal(await status(), "ended");
 });
 
 test("a meeting nobody ended is closed when it is over and empty", { skip }, async () => {

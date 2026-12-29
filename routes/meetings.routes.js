@@ -18,6 +18,7 @@ router.post("/notices/read", c.postNoticesRead);
 
 router.get("/room/:code", c.getRoom);
 router.post("/room/:code/join", c.postJoin);
+router.post("/room/:code/rejoin", c.postRejoin);
 router.get("/room/:code/state", c.getState);
 router.post("/room/:code/leave", c.postLeave);
 router.post("/room/:code/messages", c.postMessage);

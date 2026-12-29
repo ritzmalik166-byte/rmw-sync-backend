@@ -21,6 +21,10 @@ Browsers allow the camera only on `https` pages (and `localhost`), and an `https
 
 1. Set `LIVEKIT_PUBLIC_URL=wss://<api address>/socket.io/livekit`. The HRMS server passes the connection on, so nginx needs no change as long as it passes websockets under `/socket.io/`.
 2. Set `LIVEKIT_NODE_IP` to the public IP address of the server.
-3. Open TCP 7881 and UDP 7882 in the firewall. Without them people connect but see and hear nothing.
+3. Open TCP 7881 and UDP 7882 in the firewall. Without them people are thrown out about 15 seconds after joining ("could not establish pc connection"). Check from another network: `Test-NetConnection <server> -Port 7881` must say True. A cloud provider can have a second firewall in its own control panel.
 
 Or use LiveKit Cloud: set its address, key and secret, and add the webhook `https://<api address>/api/meetings/webhook` in its dashboard.
+
+## When the connection breaks
+
+The HRMS server checks LiveKit every 10 seconds and starts it again when it stopped. The apps then ask `POST /api/meetings/room/<code>/rejoin` for a new ticket and come back by themselves, for up to 3 minutes. People who left or were removed are refused there. Put the server online before the website and the phone app: older servers do not know this address.
