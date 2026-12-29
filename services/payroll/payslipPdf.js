@@ -1,99 +1,121 @@
 import fs from "fs";
 import PDFDocument from "pdfkit";
 import { amountInWords } from "./payrollCalculator.js";
+import { logoFor } from "./payslipLogo.js";
 
-// Use a TTF with the ₹ glyph when the machine has one; the built-in Helvetica has none.
-const FONT_CANDIDATES = [
-  ["C:/Windows/Fonts/arial.ttf", "C:/Windows/Fonts/arialbd.ttf"],
-  ["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"],
-];
-const FONTS = FONT_CANDIDATES.find(([r, b]) => fs.existsSync(r) && fs.existsSync(b)) || null;
+// Inter, the portal's own typeface. It ships with the server, so every machine prints the same payslip.
+const font = (file) => fs.readFileSync(new URL(`../../assets/fonts/${file}`, import.meta.url));
+const FONTS = { R: font("Inter_400Regular.ttf"), M: font("Inter_500Medium.ttf"), S: font("Inter_600SemiBold.ttf"), B: font("Inter_700Bold.ttf") };
 
-const inr = (v, symbol) =>
-  `${symbol}${Number(v || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const C = { ink: "#111111", muted: "#444444", line: "#8a8a8a", head: "#f0f0f0" };
+const L = 36;
+const PAD = 7;
+
+const money = (v) => `₹${Number(v || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const days = (v) => (Number.isInteger(Number(v)) ? String(Number(v)) : Number(v).toFixed(2).replace(/0$/, ""));
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+/** "2024-03-12 10:00:00" -> "12 Mar 2024" */
+const date = (v) => {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(v || "");
+  return m ? `${Number(m[3])} ${MONTHS[m[2] - 1]} ${m[1]}` : v || "";
+};
 
-/** Render a payslip (as returned by payrollService) to a PDF buffer. */
+/**
+ * Render a payslip (as returned by payrollService) to a PDF buffer.
+ * A plain black and white office form in English: letterhead, ruled tables, numbered notes.
+ * It is a company document, so it never carries the State Emblem or a government name.
+ */
 export function renderPayslipPdf(slip) {
   return new Promise((resolve, reject) => {
-    const doc = new PDFDocument({ size: "A4", margin: 40, info: { Title: `Payslip ${slip.period_label}`, Author: slip.employee?.organization?.name || "Payroll" } });
+    const e = slip.employee || {};
+    const org = e.organization || {};
+    const doc = new PDFDocument({ size: "A4", margin: 0, info: { Title: `Payslip ${slip.period_label}`, Author: org.name || "Payroll" } });
     const chunks = [];
     doc.on("data", (c) => chunks.push(c));
     doc.on("end", () => resolve(Buffer.concat(chunks)));
     doc.on("error", reject);
+    for (const [name, data] of Object.entries(FONTS)) doc.registerFont(name, data);
 
-    if (FONTS) {
-      doc.registerFont("R", FONTS[0]);
-      doc.registerFont("B", FONTS[1]);
-    } else {
-      doc.registerFont("R", "Helvetica");
-      doc.registerFont("B", "Helvetica-Bold");
-    }
-    const sym = FONTS ? "₹" : "Rs. ";
-    const money = (v) => inr(v, sym);
-    const e = slip.employee || {};
-    const org = e.organization || {};
-    const L = 40;
-    const W = doc.page.width - 80;
-    const ink = "#0f172a";
-    const muted = "#64748b";
-    const line = "#cbd5e1";
-    const brand = "#008CD3";
+    const W = doc.page.width - L * 2;
+    const R = L + W;
 
-    // Header
-    doc.rect(L, 40, W, 64).fill("#f1f5f9");
-    doc.fillColor(ink).font("B").fontSize(16).text(org.name || "Organization", L + 14, 52, { width: W - 200 });
-    doc.font("R").fontSize(8.5).fillColor(muted).text(org.address || "", L + 14, 74, { width: W - 200 });
-    doc.font("B").fontSize(12).fillColor(brand).text("SALARY SLIP", L + W - 190, 52, { width: 176, align: "right" });
-    doc.font("R").fontSize(9).fillColor(ink).text(`For ${slip.period_label}`, L + W - 190, 70, { width: 176, align: "right" });
-    doc.fontSize(8).fillColor(muted).text(`${slip.payslip_no}${slip.status === "finalized" ? "" : "  ·  PROVISIONAL"}`, L + W - 190, 84, { width: 176, align: "right" });
+    /** One line of text, cut with an ellipsis when it is wider than `w`. Digits of amounts line up in columns. */
+    const put = (value, x, y, w, { f = "R", size = 8.5, color = C.ink, align = "left", track = 0 } = {}) => {
+      doc.font(f).fontSize(size).fillColor(color)
+        .text(String(value), x, y, { width: w, height: size, ellipsis: true, align, characterSpacing: track, features: String(value).startsWith("₹") ? ["tnum"] : [] });
+    };
+    const line = (x1, y1, x2, y2) => doc.lineWidth(0.6).moveTo(x1, y1).lineTo(x2, y2).stroke(C.line);
+    const box = (x, y, w, h, fill) => {
+      if (fill) doc.rect(x, y, w, h).fill(fill);
+      doc.lineWidth(0.6).rect(x, y, w, h).stroke(C.line);
+    };
+    const section = (title, note) => {
+      box(L, y, W, 18, C.head);
+      put(title, L + PAD, y + 4.6, W / 2, { f: "S", size: 9 });
+      if (note) put(note, R - 250, y + 5.2, 250 - PAD, { size: 7.5, color: C.muted, align: "right" });
+      y += 18;
+    };
 
-    // Employee details (2 columns)
-    let y = 118;
+    // Page border
+    const H = doc.page.height;
+    doc.lineWidth(0.8).rect(22, 22, doc.page.width - 44, H - 44).stroke(C.ink);
+
+    // Letterhead: logo, company in the middle, slip number
+    const side = 128;
+    const logo = logoFor(e.emp_code);
+    if (logo) doc.image(logo, L, 35, { fit: [side, 48], valign: "center" });
+    const midX = L + side + 8;
+    const midW = W - (side + 8) * 2;
+    doc.font("B").fontSize(15).fillColor(C.ink).text((org.name || "Organization").toUpperCase(), midX, 38, { width: midW, height: 36, ellipsis: true, align: "center", characterSpacing: 0.3 });
+    if (org.address) doc.font("R").fontSize(7.5).fillColor(C.muted).text(org.address, midX, doc.y + 2, { width: midW, height: 30, ellipsis: true, align: "center", lineGap: 0.8 });
+    const meta = [["Slip No.", slip.payslip_no], ["Status", slip.status === "finalized" ? "Final" : "Provisional"]];
+    meta.forEach(([k, v], i) => {
+      put(k, R - side, 38 + i * 24, side, { size: 7, color: C.muted, align: "right" });
+      put(v, R - side, 47 + i * 24, side, { f: "S", size: 8.5, align: "right" });
+    });
+    let y = Math.max(88, doc.y) + 5;
+    line(L, y, R, y);
+    y += 10;
+
+    // Title
+    put(`Payslip for ${slip.period_label}`, L, y, W, { f: "S", size: 12, align: "center" });
+    y += 24;
+
+    // Employee details: label and value cells. A long value takes a second line, so nothing is lost.
+    section("Employee details");
     const details = [
       ["Employee name", e.name], ["Employee code", e.emp_code],
       ["Designation", e.designation], ["Department", e.department],
-      ["Date of joining", slip.attendance?.join_date], ["UAN", e.uan],
-      ["Bank", e.bank_name ? `${e.bank_name} ${e.bank_account || ""}` : null], ["PF wages", money(slip.pf_wages)],
+      ["Date of joining", date(slip.attendance?.join_date)], ["UAN", e.uan],
+      ["Bank account", e.bank_name ? `${e.bank_name} ${e.bank_account || ""}`.trim() : null], ["PF wages", money(slip.pf_wages)],
     ];
-    doc.lineWidth(0.6).strokeColor(line);
+    const labelW = 86;
+    const valueW = W / 2 - labelW;
     for (let i = 0; i < details.length; i += 2) {
-      for (let c = 0; c < 2; c++) {
-        const [k, v] = details[i + c];
-        const x = L + c * (W / 2);
-        doc.font("R").fontSize(8.5).fillColor(muted).text(k, x + 8, y + 5, { width: 95 });
-        doc.font("B").fontSize(9).fillColor(ink).text(v || "—", x + 105, y + 5, { width: W / 2 - 115 });
-      }
-      y += 19;
+      const pair = details.slice(i, i + 2);
+      doc.font("S").fontSize(8.5);
+      const tall = pair.some(([, v]) => doc.heightOfString(String(v || "—"), { width: valueW - PAD * 2 }) > 14);
+      const h = tall ? 30 : 19;
+      pair.forEach(([k, v], c) => {
+        const x = L + (c * W) / 2;
+        box(x, y, labelW, h);
+        box(x + labelW, y, valueW, h);
+        put(k, x + PAD, y + 5.6, labelW - PAD - 2, { size: 8, color: C.muted });
+        doc.font("S").fontSize(8.5).fillColor(C.ink).text(String(v || "—"), x + labelW + PAD, y + 5, { width: valueW - PAD * 2, height: 24, ellipsis: true });
+      });
+      y += h;
     }
-    doc.rect(L, 118, W, y - 118).stroke();
+    y += 8;
 
-    // Attendance strip
-    y += 10;
-    const att = [
-      ["Days in month", slip.days_in_month], ["Pay basis", slip.pay_basis_days], ["Present", slip.present_days],
-      ["Half days", slip.half_days], ["Paid leave", slip.paid_leave_days], ["Weekly off", slip.weekly_off_days],
-      ["Holidays", slip.holiday_days], ["Absent", slip.absent_days], ["Late marks", slip.late_count],
-      ["Late deduction", slip.late_deduction_days], ["LOP days", slip.lop_days], ["Payable days", slip.payable_days],
-    ];
-    const cw = W / 6;
-    att.forEach(([k, v], i) => {
-      const x = L + (i % 6) * cw;
-      const yy = y + Math.floor(i / 6) * 34;
-      doc.rect(x, yy, cw, 34).stroke();
-      doc.font("R").fontSize(7.5).fillColor(muted).text(k.toUpperCase(), x + 6, yy + 6, { width: cw - 12 });
-      doc.font("B").fontSize(11).fillColor(k === "Payable days" ? brand : ink).text(days(v), x + 6, yy + 17, { width: cw - 12 });
-    });
-    y += 78;
-
-    // Earnings | Deductions table
-    const half = W / 2;
+    // Earnings and deductions in one ruled table
+    section("Earnings and deductions", "All amounts in Indian rupees");
+    const st = slip.calc?.structure;
     const earnings = [
-      ["Basic", slip.calc?.structure?.basic, slip.earned_basic],
-      ["House rent allowance", slip.calc?.structure?.hra, slip.earned_hra],
-      ["Conveyance allowance", slip.calc?.structure?.conveyance, slip.earned_conveyance, true],
-      ["Medical allowance", slip.calc?.structure?.medical, slip.earned_medical, true],
-      ["Special allowance", slip.calc?.structure?.special_allowance, slip.earned_special],
+      ["Basic", st?.basic, slip.earned_basic],
+      ["House rent allowance", st?.hra, slip.earned_hra],
+      ["Conveyance allowance", st?.conveyance, slip.earned_conveyance, true],
+      ["Medical allowance", st?.medical, slip.earned_medical, true],
+      ["Special allowance", st?.special_allowance, slip.earned_special],
     ].filter(([, , earned, optional]) => !optional || earned);
     const deductions = [
       ["Provident fund (EPF 12%)", slip.employee_pf],
@@ -101,62 +123,67 @@ export function renderPayslipPdf(slip) {
       ["Professional tax", slip.professional_tax, true],
       ["Income tax (TDS)", slip.tds, true],
     ].filter(([, amount, optional]) => !optional || amount);
-    doc.rect(L, y, W, 20).fill("#e2e8f0");
-    doc.fillColor(ink).font("B").fontSize(8.5);
-    doc.text("EARNINGS", L + 8, y + 6);
-    doc.text("FIXED", L + half - 150, y + 6, { width: 65, align: "right" });
-    doc.text("EARNED", L + half - 78, y + 6, { width: 70, align: "right" });
-    doc.text("DEDUCTIONS", L + half + 8, y + 6);
-    doc.text("AMOUNT", L + W - 88, y + 6, { width: 80, align: "right" });
-    y += 20;
+    const cols = [22, 116, 74, 78, 22, 129, W - 441]; // No., earning, fixed, earned, No., deduction, amount
+    const edges = cols.reduce((all, w) => [...all, all.at(-1) + w], [L]);
+    const isAmount = (i) => i === 2 || i === 3 || i === 6;
+    const row = (cells, top, h, style) => cells.forEach((v, i) => {
+      if (v == null || v === "") return;
+      const pad = i === 0 || i === 4 ? 2 : PAD - 1;
+      put(v, edges[i] + pad, top + (h - 8.5) / 2 - 0.6, cols[i] - pad * 2, { align: isAmount(i) ? "right" : i === 0 || i === 4 ? "center" : "left", ...style });
+    });
+    const rowH = 17;
     const rows = Math.max(earnings.length, deductions.length);
+    const tableTop = y;
+    row(["No.", "Earnings", "Fixed", "Earned", "No.", "Deductions", "Amount"], y, rowH, { f: "S", size: 8 });
+    y += rowH;
+    line(L, y, R, y);
     for (let i = 0; i < rows; i++) {
-      const yy = y + i * 18;
-      doc.font("R").fontSize(9).fillColor(ink);
-      if (earnings[i]) {
-        doc.text(earnings[i][0], L + 8, yy + 5);
-        doc.fillColor(muted).text(money(earnings[i][1]), L + half - 150, yy + 5, { width: 65, align: "right" });
-        doc.fillColor(ink).text(money(earnings[i][2]), L + half - 78, yy + 5, { width: 70, align: "right" });
-      }
-      if (deductions[i]) {
-        doc.fillColor(ink).text(deductions[i][0], L + half + 8, yy + 5);
-        doc.text(money(deductions[i][1]), L + W - 88, yy + 5, { width: 80, align: "right" });
-      }
+      const [a, b] = [earnings[i], deductions[i]];
+      row([a && i + 1, a?.[0], a && money(a[1]), a && money(a[2]), b && i + 1, b?.[0], b && money(b[1])], y, rowH, { size: 8.5 });
+      y += rowH;
+      line(L, y, R, y);
     }
-    y += rows * 18;
-    doc.rect(L, y, W, 20).fill("#f8fafc");
-    doc.fillColor(ink).font("B").fontSize(9);
-    doc.text("Gross earnings", L + 8, y + 6);
-    doc.text(money(slip.fixed_gross), L + half - 150, y + 6, { width: 65, align: "right" });
-    doc.text(money(slip.gross_earned), L + half - 78, y + 6, { width: 70, align: "right" });
-    doc.text("Total deductions", L + half + 8, y + 6);
-    doc.text(money(slip.total_deductions), L + W - 88, y + 6, { width: 80, align: "right" });
+    row(["", "Gross earnings", money(slip.fixed_gross), money(slip.gross_earned), "", "Total deductions", money(slip.total_deductions)], y, 20, { f: "B", size: 8.5 });
+    line(L, y, R, y);
     y += 20;
-    doc.rect(L, y - 20 - rows * 18 - 20, W, rows * 18 + 40).stroke();
-    doc.moveTo(L + half, y - 20 - rows * 18 - 20).lineTo(L + half, y).stroke();
+    for (const x of edges.slice(1, -1)) line(x, tableTop, x, y);
+    box(L, tableTop, W, y - tableTop);
 
     // Net pay
-    y += 10;
-    doc.rect(L, y, W, 44).fill("#e0f2fe");
-    doc.fillColor(ink).font("B").fontSize(10).text("NET PAY (take home)", L + 12, y + 8);
-    doc.font("R").fontSize(8.5).fillColor(muted).text(amountInWords(slip.net_pay), L + 12, y + 25, { width: W - 200 });
-    doc.font("B").fontSize(18).fillColor(brand).text(money(slip.net_pay), L + W - 200, y + 12, { width: 188, align: "right" });
-    y += 56;
+    const netW = 170;
+    box(L, y, W, 36);
+    put("Net pay", L + PAD, y + 7, 200, { f: "B", size: 10 });
+    put(amountInWords(slip.net_pay), L + PAD, y + 21.5, W - netW - PAD * 2, { size: 8, color: C.muted });
+    put(money(slip.net_pay), R - netW, y + 11, netW - PAD + 1, { f: "B", size: 14, align: "right" });
+    y += 44;
 
-    // Employer contributions
-    doc.font("B").fontSize(9).fillColor(ink).text("Employer contributions (not deducted from salary)", L, y);
-    y += 14;
+    /** A ruled grid of small label-over-value cells. */
+    const grid = (cells, perRow, format) => {
+      const w = W / perRow;
+      cells.forEach(([k, v], i) => {
+        const x = L + (i % perRow) * w;
+        const top = y + Math.floor(i / perRow) * 30;
+        box(x, top, w, 30);
+        put(k, x + 4, top + 5.5, w - 8, { size: 7.5, color: C.muted, align: "center" });
+        put(format(v), x + 4, top + 16.5, w - 8, { f: "S", size: 9, align: "center" });
+      });
+      y += Math.ceil(cells.length / perRow) * 30 + 8;
+    };
+
+    section("Attendance", `Paid for ${days(slip.payable_days)} of ${slip.pay_basis_days} days`);
+    const att = [
+      ["Days in month", slip.days_in_month], ["Pay basis", slip.pay_basis_days], ["Present", slip.present_days], ["Half days", slip.half_days],
+      ["Paid leave", slip.paid_leave_days], ["Weekly offs", slip.weekly_off_days], ["Holidays", slip.holiday_days], ["Absent", slip.absent_days],
+      ["Late marks", slip.late_count], ["Late deduction", slip.late_deduction_days], ["Loss of pay", slip.lop_days], ["Payable days", slip.payable_days],
+    ];
+    grid(att, 6, days);
+
+    section("Employer contributions", "Not deducted from salary");
     const employer = [
-      ["EPS (8.33%, pension)", slip.employer_eps], ["EPF (3.67%)", slip.employer_epf], ["ESI (3.25%)", slip.employer_esi],
+      ["Pension, EPS (8.33%)", slip.employer_eps], ["PF, EPF (3.67%)", slip.employer_epf], ["ESI (3.25%)", slip.employer_esi],
       ["Gratuity provision", slip.calc?.gratuity ?? 0], ["Cost to company", slip.ctc_month],
     ];
-    employer.forEach(([k, v], i) => {
-      const x = L + (i % 3) * (W / 3);
-      const yy = y + Math.floor(i / 3) * 18;
-      doc.font("R").fontSize(8.5).fillColor(muted).text(k, x, yy + 4, { width: W / 3 - 80 });
-      doc.font("B").fontSize(9).fillColor(ink).text(money(v), x + W / 3 - 90, yy + 4, { width: 80, align: "right" });
-    });
-    y += 44;
+    grid(employer, employer.length, money);
 
     // Notes
     const r = slip.calc?.rates || {};
@@ -165,21 +192,25 @@ export function renderPayslipPdf(slip) {
     const notes = [
       `Earned amount = fixed amount × payable days (${days(slip.payable_days)}) ÷ ${slip.pay_basis_days} days. Loss of pay this month: ${money(slip.lop_amount)}.`,
       `Loss-of-pay days = absent days + ${r.half_day_lop ?? 0.5} per half day + unpaid leave + ${r.late_deduction_days ?? 1} day for every ${r.lates_per_deduction ?? 3} late marks. Approved regularizations count as present; approved paid leave is paid.`,
-      `EPF is 12% of PF wages (${money(slip.pf_wages)}): earned basic + special allowance, at least half of the total pay${slip.calc?.structure?.pf_wage_mode === "actual" ? "" : `, ${limitText}`}. Employer 12% = EPS 8.33% + EPF balance.`,
+      `EPF is 12% of PF wages (${money(slip.pf_wages)}): earned basic + special allowance, at least half of the total pay${st?.pf_wage_mode === "actual" ? "" : `, ${limitText}`}. Employer 12% = EPS 8.33% + EPF balance.`,
       slip.calc?.esi_applicable ? `ESI is ${r.esi_employee_rate ?? 0.75}% of wages (${money(slip.calc.esi_wages)}), which are within the ESI limit of ${money(r.esi_wage_limit ?? 21000)} a month.` : `ESI does not apply (full-month wages above ${money(r.esi_wage_limit ?? 21000)}).`,
       slip.tds ? `TDS is a monthly estimate under the new tax regime on projected annual salary (annual tax ${money(slip.calc?.tds_annual?.total)}).` : null,
       slip.attendance?.offs_unpaid ? `Weekly offs / holidays (${days(slip.attendance.offs_unpaid)}) are not paid: no working day was attended or on paid leave this month.` : null,
       slip.attendance?.has_records === false ? "No attendance was recorded for this month." : null,
     ].filter(Boolean);
-    doc.font("R").fontSize(7.5).fillColor(muted);
-    for (const n of notes) {
-      doc.text(`•  ${n}`, L, y, { width: W });
-      y = doc.y + 3;
-    }
-    doc.fontSize(7.5).fillColor(muted).text(
-      `This is a computer-generated payslip and does not require a signature. Generated ${slip.generated_at || ""}.`,
-      L, doc.page.height - 60, { width: W, align: "center" },
-    );
+    put("Notes", L, y, 100, { f: "S", size: 9 });
+    y += 16;
+    notes.forEach((n, i) => {
+      put(`${i + 1}.`, L, y, 12, { size: 7.5, color: C.muted });
+      doc.font("R").fontSize(7.5).fillColor(C.muted).text(n, L + 13, y, { width: W - 13, lineGap: 1 });
+      y = doc.y + 2;
+    });
+
+    // Footer
+    const foot = H - 46;
+    line(L, foot, R, foot);
+    put("This is a computer-generated payslip and does not require a signature.", L, foot + 7, W - 150, { size: 7.5, color: C.muted });
+    if (slip.generated_at) put(`Generated on ${date(slip.generated_at)}`, R - 150, foot + 7, 150, { size: 7.5, color: C.muted, align: "right" });
     doc.end();
   });
 }
