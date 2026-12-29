@@ -1,5 +1,7 @@
+/** True when this server is outside the office LAN. On a plain VPS set BIOMETRIC_CLOUD_DEPLOYMENT=true. */
 function isCloudDeployment() {
   return (
+    String(process.env.BIOMETRIC_CLOUD_DEPLOYMENT || "").trim().toLowerCase() === "true" ||
     String(process.env.RENDER || "").toLowerCase() === "true" ||
     Boolean(process.env.RAILWAY_ENVIRONMENT) ||
     Boolean(process.env.FLY_APP_NAME) ||

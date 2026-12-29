@@ -1,4 +1,4 @@
-import { isLocalBridgeMode, isLocalBridgeOnline } from "../services/biometric/localBiometricBridge.js";
+import { isCloudDeployment, isLocalBridgeMode, isLocalBridgeOnline } from "../services/biometric/localBiometricBridge.js";
 
 function isPrivateOrLocalHost(host) {
   const value = String(host || "").trim().toLowerCase();
@@ -30,16 +30,7 @@ export function isInAppBiometricSyncAllowed() {
   return String(process.env.BIOMETRIC_RUN_SYNC_IN_APP || "true") === "true";
 }
 
-export function isCloudDeployment() {
-  return (
-    String(process.env.RENDER || "").toLowerCase() === "true" ||
-    Boolean(process.env.RAILWAY_ENVIRONMENT) ||
-    Boolean(process.env.FLY_APP_NAME) ||
-    Boolean(process.env.VERCEL)
-  );
-}
-
-export { isLocalBridgeMode };
+export { isCloudDeployment, isLocalBridgeMode };
 
 /**
  * @returns {{ allowed: boolean; reason: string; mode?: "direct" | "bridge" }}
