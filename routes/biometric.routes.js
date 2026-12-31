@@ -1,6 +1,7 @@
 import express from "express";
 import user_validation_middleware from "../middlewares/user_validation_middleware.js";
 import req_sender_auth from "../middlewares/req_sender_auth.js";
+import employee_feature_checker from "../middlewares/employee_feature_checker.js";
 import {
   getBiometricStatusController,
   listBiometricMappingsController,
@@ -18,6 +19,8 @@ import {
 import officeBridgeRoutes from "./biometric/officeBridge.routes.js";
 
 const router = express.Router();
+/** Whose machine code belongs to whom decides whose punches count, so only people who manage it may change it. */
+const may = employee_feature_checker("company-attendance-management", "map-users-with-emp-code", "update");
 
 router.use("/office-bridge", officeBridgeRoutes);
 
@@ -42,6 +45,7 @@ router.post(
   "/mappings",
   user_validation_middleware,
   req_sender_auth,
+  may,
   saveBiometricMappingController,
 );
 
@@ -49,6 +53,7 @@ router.delete(
   "/mappings/:id",
   user_validation_middleware,
   req_sender_auth,
+  may,
   deleteBiometricMappingController,
 );
 

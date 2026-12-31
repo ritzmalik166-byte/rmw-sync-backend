@@ -2,7 +2,7 @@
  * Daily attendance judged by the organization's policy, for one or many employees at once.
  * Every screen, export and payroll reads days from here, so they always agree.
  *
- * Punch times: the earliest and latest real punch from the portal, the raw machine punches and eSSL.
+ * Punch times: the earliest and latest real punch from the portal, the raw machine punches, eSSL and the app or website (location_punches).
  * When someone forgets to punch out, eSSL writes the shift end itself (MissedOutPunch); that is not treated as a
  * real punch: the day is judged on arrival only and flagged `missed_punch_out`.
  * Approved regularizations replace the punch times; approved leave covers the day or half of it.
@@ -18,6 +18,11 @@ const WEEKLY_OFF = new Set(String(process.env.WEEKLY_OFF_DAYS || "SAT,SUN").spli
 /** A second punch this close to the first is a double tap, not a punch-out. */
 const DOUBLE_TAP_MIN = 10;
 const time = (v) => (!v || String(v).startsWith("1900") ? null : String(v).slice(0, 19));
+/** Punches from the app or the website. The table is made on start, so just after an update it may not be there yet. */
+const appPunches = (orgId, ids, from, to) => db().query(
+  `SELECT user_id u, DATE_FORMAT(punch_date,'%Y-%m-%d') d, COUNT(*) n, DATE_FORMAT(MIN(punch_at),'%Y-%m-%d %H:%i:%s') ci, DATE_FORMAT(MAX(punch_at),'%Y-%m-%d %H:%i:%s') co
+   FROM location_punches WHERE org_id = ? AND user_id IN (?) AND punch_date BETWEEN ? AND ? GROUP BY user_id, punch_date`, [orgId, ids, from, to])
+  .catch((e) => { if (e.code === "ER_NO_SUCH_TABLE") return [[]]; throw e; });
 const minutesBetween = (a, b) => Math.round((new Date(b.replace(" ", "T")) - new Date(a.replace(" ", "T"))) / 60000);
 
 function eachDate(from, to, fn) {
@@ -30,7 +35,7 @@ export async function loadPolicyDays(orgId, userIds, from, to, policy) {
   const result = new Map(ids.map((id) => [id, new Map()]));
   if (!ids.length || from > to) return result;
 
-  const [[portal], [essl], [punches], [leaves], [regs], [holidays], [joins]] = await Promise.all([
+  const [[portal], [essl], [punches], [leaves], [regs], [holidays], [joins], [apps]] = await Promise.all([
     db().query(
       `SELECT user_id u, DATE_FORMAT(attendance_date,'%Y-%m-%d') d, DATE_FORMAT(check_in,'%Y-%m-%d %H:%i:%s') ci, DATE_FORMAT(check_out,'%Y-%m-%d %H:%i:%s') co
        FROM attendance WHERE org_id = ? AND user_id IN (?) AND attendance_date BETWEEN ? AND ?`, [orgId, ids, from, to]),
@@ -59,12 +64,14 @@ export async function loadPolicyDays(orgId, userIds, from, to, policy) {
          SELECT user_id u, MIN(attendance_date) d FROM attendance WHERE org_id = ? AND user_id IN (?) GROUP BY user_id
          UNION ALL SELECT e.portal_user_id, MIN(a.AttendanceDate) FROM essl_attendance_logs a JOIN essl_employees e ON e.essl_employee_id = a.essl_employee_id
                    WHERE e.portal_user_id IN (?) GROUP BY e.portal_user_id) x GROUP BY u`, [orgId, ids, ids]),
+    appPunches(orgId, ids, from, to),
   ]);
 
   const key = (u, d) => `${u}|${d}`;
   const portalBy = new Map(portal.map((r) => [key(r.u, r.d), r]));
   const esslBy = new Map(essl.map((r) => [key(r.u, r.d), r]));
   const punchBy = new Map(punches.map((r) => [key(r.u, r.d), r]));
+  const appBy = new Map(apps.map((r) => [key(r.u, r.d), r]));
   const joinBy = new Map(joins.map((r) => [Number(r.u), r.d]));
   const regBy = new Map();
   for (const r of regs) {
@@ -92,13 +99,13 @@ export async function loadPolicyDays(orgId, userIds, from, to, policy) {
   for (const u of ids) {
     eachDate(from, to, (date) => {
       const k = key(u, date);
-      const p = portalBy.get(k), e = esslBy.get(k), m = punchBy.get(k), reg = regBy.get(k), leave = leaveBy.get(k) ?? null;
+      const p = portalBy.get(k), e = esslBy.get(k), m = punchBy.get(k), a = appBy.get(k), reg = regBy.get(k), leave = leaveBy.get(k) ?? null;
       const holiday = holidays.find((h) => date >= h.s && date <= h.e);
       const off = WEEKLY_OFF.has(new Date(`${date}T00:00:00`).getDay());
       const autoOut = Boolean(Number(e?.MissedOutPunch)); // eSSL filled in the shift end
 
-      let checkIn = [time(e?.InTime), time(p?.ci), time(m?.ci)].filter(Boolean).sort()[0] ?? null;
-      let checkOut = [autoOut ? null : time(e?.OutTime), time(p?.co), time(m?.co)].filter(Boolean).sort().at(-1) ?? null;
+      let checkIn = [time(e?.InTime), time(p?.ci), time(m?.ci), time(a?.ci)].filter(Boolean).sort()[0] ?? null;
+      let checkOut = [autoOut ? null : time(e?.OutTime), time(p?.co), time(m?.co), time(a?.co)].filter(Boolean).sort().at(-1) ?? null;
       if (checkIn && checkOut && minutesBetween(checkIn, checkOut) < DOUBLE_TAP_MIN) checkOut = null;
       if (reg?.ci) checkIn = reg.ci;
       if (reg?.co) checkOut = reg.co;
@@ -129,7 +136,7 @@ export async function loadPolicyDays(orgId, userIds, from, to, policy) {
         late_by_min: late && inAt > toMinutes(policy.on_time_until) ? Math.max(1, inAt - toMinutes(leave?.session === "session_1" ? policy.second_half_in_by : policy.shift_start)) : 0,
         early_by_min: judgedOut && outAt < toMinutes(policy.full_day_out) ? toMinutes(policy.shift_end) - outAt : 0,
         present_credit: status === "present" ? 1 : status === "half_day" ? 0.5 : 0,
-        punch_count: Number(m?.n ?? 0), punch_records: e?.PunchRecords ? String(e.PunchRecords).replace(/,\s*$/, "") : null,
+        punch_count: Number(m?.n ?? 0) + Number(a?.n ?? 0), punch_records: e?.PunchRecords ? String(e.PunchRecords).replace(/,\s*$/, "") : null,
         holiday_name: holiday?.name ?? null, source: e ? "essl" : p ? "portal" : null,
         policy: true, policy_note: note, missed_punch_out: missedOut, regularized: Boolean(reg),
         leave: leave ? { name: leave.name, session: leave.session, paid: leave.paid, days: leave.days } : null,

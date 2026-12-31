@@ -11,6 +11,8 @@
  */
 import { pool } from "../../db/connect.js";
 import { lateDaysCoveredByLeave } from "../policy/lateSettlement.js";
+import { getVersions, monthSandwiches, windowOf } from "../policy/sandwichPolicy.js";
+import { addToPay } from "../policy/sandwichRules.js";
 import { POLICY_DEFAULTS } from "../policy/dayRule.js";
 import { loadPolicyDays, ymd } from "../policy/policyDays.js";
 import { computeSalary, money2, pfLimits } from "../payroll/payrollCalculator.js";
@@ -161,6 +163,7 @@ export async function salaryFromDays(person, days, input, settings, period) {
   const { structure, leaves, regularized, joinDate, exempt } = input;
   const past = days.filter((d) => d.date <= period.today && !(d.date === period.today && d.status === "pending"));
   const { days: log, totals: t } = classifyDays(past, { leaves, regularized, joinDate, exempt, settings });
+  const sandwiches = input.sandwiches && addToPay(log, t, input.sandwiches);
   const covered = await input.lateLeave(t.late_deduction_days);
   t.late_deduction_days -= covered;
   const ahead = period.days - past.length;
@@ -174,13 +177,13 @@ export async function salaryFromDays(person, days, input, settings, period) {
     user_id: person.user_id, period_year: period.year, period_month: period.month, period_label: period.label, payslip_no: "Shift based (test)", status: "draft",
     days_in_month: period.days, pay_basis_days: basis,
     ...Object.fromEntries(["present_days", "half_days", "absent_days", "paid_leave_days", "unpaid_leave_days", "weekly_off_days", "holiday_days", "regularized_days", "not_joined_days"].map((k) => [k, money2(t[k])])),
-    late_count: t.late_count, late_deduction_days: money2(t.late_deduction_days), lop_days: lop, payable_days: payable,
+    late_count: t.late_count, late_deduction_days: money2(t.late_deduction_days), sandwich_days: money2(t.sandwich_days), lop_days: lop, payable_days: payable,
     fixed_gross: c.fixed.gross, earned_basic: c.earned.basic, earned_hra: c.earned.hra, earned_conveyance: c.earned.conveyance, earned_medical: c.earned.medical,
     earned_special: c.earned.special, gross_earned: c.earned.gross, lop_amount: c.lop_amount, pf_wages: c.pf.pf_wages, employee_pf: c.pf.employee_pf,
     esi_employee: c.esi.esi_employee, professional_tax: c.professional_tax, tds: c.tds, total_deductions: c.total_deductions, net_pay: c.net_pay,
     eps_wages: c.pf.eps_wages, employer_eps: c.employer.eps, employer_epf: c.employer.epf, employer_edli: c.employer.edli, employer_pf_admin: c.employer.pf_admin,
     employer_esi: c.employer.esi, ctc_month: c.ctc_month, employee: null,
-    attendance: { join_date: joinDate, payroll_exception: exempt, has_records: days.some((d) => d.source), short_leave_days: t.short_leave_days, offs_unpaid: t.offs_unpaid, late_leave_days: covered, days: log },
+    attendance: { join_date: joinDate, payroll_exception: exempt, has_records: days.some((d) => d.source), short_leave_days: t.short_leave_days, offs_unpaid: t.offs_unpaid, late_leave_days: covered, sandwiches, days: log },
     calc: {
       structure: { effective_from: structure.effective_from, basic: n("basic"), hra: n("hra"), conveyance: n("conveyance"), medical: n("medical"), special_allowance: n("special_allowance"), pf_wage_mode: structure.pf_wage_mode },
       ratio: c.ratio, esi_applicable: c.esi.esi_applicable, esi_wages: c.esi.esi_wages, pf_base: c.pf.pf_base, pf_limits: pfLimits(period, settings), gratuity: c.employer.gratuity, tds_annual: c.tds_annual, rates: settings,
@@ -190,8 +193,17 @@ export async function salaryFromDays(person, days, input, settings, period) {
 
 /** The shift based payslip of each person next to the current one. */
 async function salaryRows(orgId, people, period) {
-  const { rows, policy } = await monthDays(orgId, people, period);
-  if (!rows.length) return [];
+  // a sandwich can reach into the months next to this one, so those days are judged by shift as well
+  const versions = await getVersions(orgId), wide = versions.some((v) => v.enabled);
+  const { rows: all, policy } = await monthDays(orgId, people, wide ? { ...period, ...windowOf(period) } : period);
+  if (!all.length) return [];
+  const byShift = wide ? await monthSandwiches(orgId, people.map((p) => p.user_id), period, { versions, days: new Map(all.map((r) => [r.person.user_id, r.days])) }) : null;
+  const byCompany = byShift && (await monthSandwiches(orgId, people.map((p) => p.user_id), period, { versions }));
+  const inMonth = (d) => d.date >= period.from && d.date <= period.to;
+  const rows = wide ? all.map((r) => {
+    const days = r.days.filter(inMonth), used = new Set(days.map((d) => d.shift_id));
+    return { ...r, days, current: r.current.filter(inMonth), shifts: r.shifts.filter((s) => used.has(s.id)).map((s) => ({ ...s, from: days.find((d) => d.shift_id === s.id).date })) };
+  }) : all;
   const inputs = await loadPayInputs(orgId, people.map((p) => p.user_id), period);
   // The policy judges the whole month: compare with the same punches. Older months: compare with the payslip HR already has.
   const samePolicy = Boolean(policy) && period.from >= policy.effective_from;
@@ -202,9 +214,10 @@ async function salaryRows(orgId, people, period) {
     const input = inputs.of(row.person);
     let slip = null, current = null;
     if (input.structure) {
-      slip = await salaryFromDays(row.person, row.days, input, inputs.settings, period);
+      const id = row.person.user_id;
+      slip = await salaryFromDays(row.person, row.days, { ...input, sandwiches: byShift?.get(id) ?? null }, inputs.settings, period);
       if (samePolicy) {
-        const now = await salaryFromDays(row.person, row.current, input, inputs.settings, period);
+        const now = await salaryFromDays(row.person, row.current, { ...input, sandwiches: byCompany?.get(id) ?? null }, inputs.settings, period);
         current = { net_pay: now.net_pay, payable_days: now.payable_days, lop_days: now.lop_days };
       } else current = storedBy.get(row.person.user_id) ?? null;
     }
@@ -222,7 +235,7 @@ export async function salaryList(orgId, query) {
       ...publicPerson(person), shifts, current, check_shift: looksWrong(summarizeDays(days, period.today)),
       salary: slip ? {
         fixed_gross: slip.fixed_gross, payable_days: slip.payable_days, pay_basis_days: slip.pay_basis_days, lop_days: slip.lop_days, lop_amount: slip.lop_amount,
-        gross_earned: slip.gross_earned, total_deductions: slip.total_deductions, net_pay: slip.net_pay, late_count: slip.late_count,
+        gross_earned: slip.gross_earned, total_deductions: slip.total_deductions, net_pay: slip.net_pay, late_count: slip.late_count, sandwich_days: slip.sandwich_days,
       } : null,
     })),
   };

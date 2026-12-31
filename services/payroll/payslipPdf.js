@@ -174,9 +174,9 @@ export function renderPayslipPdf(slip) {
     const att = [
       ["Days in month", slip.days_in_month], ["Pay basis", slip.pay_basis_days], ["Present", slip.present_days], ["Half days", slip.half_days],
       ["Paid leave", slip.paid_leave_days], ["Weekly offs", slip.weekly_off_days], ["Holidays", slip.holiday_days], ["Absent", slip.absent_days],
-      ["Late marks", slip.late_count], ["Late deduction", slip.late_deduction_days], ["Loss of pay", slip.lop_days], ["Payable days", slip.payable_days],
+      ["Late marks", slip.late_count], ["Late deduction", slip.late_deduction_days], ...(slip.attendance?.sandwiches ? [["Sandwich days", slip.sandwich_days]] : []), ["Loss of pay", slip.lop_days], ["Payable days", slip.payable_days],
     ];
-    grid(att, 6, days);
+    grid(att, att.length > 12 ? 7 : 6, days);
 
     section("Employer contributions", "Not deducted from salary");
     const employer = [
@@ -195,6 +195,7 @@ export function renderPayslipPdf(slip) {
       `EPF is 12% of PF wages (${money(slip.pf_wages)}): earned basic + special allowance, at least half of the total pay${st?.pf_wage_mode === "actual" ? "" : `, ${limitText}`}. Employer 12% = EPS 8.33% + EPF balance.`,
       slip.calc?.esi_applicable ? `ESI is ${r.esi_employee_rate ?? 0.75}% of wages (${money(slip.calc.esi_wages)}), which are within the ESI limit of ${money(r.esi_wage_limit ?? 21000)} a month.` : `ESI does not apply (full-month wages above ${money(r.esi_wage_limit ?? 21000)}).`,
       slip.tds ? `TDS is a monthly estimate under the new tax regime on projected annual salary (annual tax ${money(slip.calc?.tds_annual?.total)}).` : null,
+      slip.sandwich_days ? `Sandwich policy: ${days(slip.sandwich_days)} weekly off / holiday days are unpaid and are part of the loss-of-pay days (${slip.attendance.sandwiches.filter((s) => s.days).map((s) => s.note.toLowerCase().replace(/ on /, ", ")).join("; ")}).` : null,
       slip.attendance?.offs_unpaid ? `Weekly offs / holidays (${days(slip.attendance.offs_unpaid)}) are not paid: no working day was attended or on paid leave this month.` : null,
       slip.attendance?.has_records === false ? "No attendance was recorded for this month." : null,
     ].filter(Boolean);

@@ -56,6 +56,8 @@ import { startPayrollAgent } from "./jobs/payroll.agent.js";
 import "./jobs/auto_backup.agent.js";
 import attendancePolicyRoutes from "./routes/attendance.policy.routes.js";
 import { ensurePolicySchema } from "./db/ensurePolicySchema.js";
+import sandwichPolicyRoutes from "./routes/sandwich.policy.routes.js";
+import { ensureSandwichSchema } from "./db/ensureSandwichSchema.js";
 import { ensureAssetSchema } from "./db/ensureAssetSchema.js";
 import { ensureAssetManagementSchema } from "./db/ensureAssetManagementSchema.js";
 import myProfileRoutes from "./routes/my.profile.routes.js";
@@ -75,6 +77,11 @@ import { ensureAccessSchema } from "./db/ensureAccessSchema.js";
 import meetingsRoutes from "./routes/meetings.routes.js";
 import { ensureMeetingSchema } from "./db/ensureMeetingSchema.js";
 import { startMeetingAgent } from "./jobs/meeting.agent.js";
+import documentRequestsRoutes from "./routes/document.requests.routes.js";
+import { ensureDocumentRequestSchema } from "./db/ensureDocumentRequestSchema.js";
+import punchRoutes from "./routes/punch.routes.js";
+import { ensurePunchSchema } from "./db/ensurePunchSchema.js";
+import { startDocumentRequestAgent } from "./jobs/documentRequests.agent.js";
 import { proxyMedia } from "./services/meetings/mediaProxy.js";
 import { startMediaServer } from "./services/meetings/mediaServer.js";
 dotenv.config();
@@ -229,6 +236,9 @@ app.use("/api/payroll", payrollRoutes);
 // Attendance policy: month-end choice and notifications
 app.use("/api/attendance-policy", attendancePolicyRoutes);
 
+// Sandwich policy: weekly offs and holidays next to an unapproved absence (rules set by HR / admin, per organization)
+app.use("/api/sandwich-policy", sandwichPolicyRoutes);
+
 // Shifts, who is on them, and attendance / salary calculated by shift (testing, next to the current calculation)
 app.use("/api/shift-attendance", shiftAttendanceRoutes);
 
@@ -237,6 +247,12 @@ app.use("/api/my-profile", myProfileRoutes);
 
 // Scheduled video meetings
 app.use("/api/meetings", meetingsRoutes);
+
+// Documents asked from employees with a last date
+app.use("/api/document-requests", documentRequestsRoutes);
+
+// Punch in and out from the app or the website, inside chosen places
+app.use("/api/punch", punchRoutes);
 proxyMedia(socket_server);
 
 const PORT = Number(process.env.PORT) || 3002;
@@ -250,6 +266,7 @@ socket_server.listen(PORT, async () => {
     ["biometric schema", ensureBiometricSchema],
     ["payroll schema", ensurePayrollSchema],
     ["policy schema", ensurePolicySchema],
+    ["sandwich policy schema", ensureSandwichSchema],
     ["asset schema", ensureAssetSchema],
     ["asset management schema", ensureAssetManagementSchema],
     ["profile schema", ensureProfileSchema],
@@ -260,6 +277,8 @@ socket_server.listen(PORT, async () => {
     ["shift schema", ensureShiftSchema],
     ["feature access schema", ensureAccessSchema],
     ["meeting schema", ensureMeetingSchema],
+    ["document request schema", ensureDocumentRequestSchema],
+    ["punch schema", ensurePunchSchema],
   ]) {
     try {
       await step();
@@ -284,6 +303,7 @@ socket_server.listen(PORT, async () => {
     startPayrollAgent();
     startMonthEndAgent();
     startMeetingAgent();
+    startDocumentRequestAgent();
     startMediaServer(PORT).catch((e) => console.error("[meetings] video server:", e.message));
   } catch (err) {
     console.error("[startup] schema/migration failed:", err.message);

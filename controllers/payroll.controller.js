@@ -62,7 +62,7 @@ async function salaryOverview(orgId, userId) {
   const months = await listPayslipMonths(orgId, userId);
   const [stored] = months.length
     ? await db().query(
-        `SELECT period_year, period_month, status, net_pay, gross_earned, payable_days, lop_days
+        `SELECT period_year, period_month, status, net_pay, gross_earned, payable_days, lop_days, sandwich_days
          FROM payroll_payslips WHERE org_id = ? AND user_id = ?`,
         [orgId, userId],
       )
@@ -90,6 +90,7 @@ async function salaryOverview(orgId, userId) {
         gross_earned: s ? Number(s.gross_earned) : null,
         payable_days: s ? Number(s.payable_days) : null,
         lop_days: s ? Number(s.lop_days) : null,
+        sandwich_days: s ? Number(s.sandwich_days) : null,
       };
     }),
   };

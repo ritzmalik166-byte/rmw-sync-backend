@@ -102,6 +102,7 @@ import {
 import { getPolicy, latePenalty } from "../../services/policy/attendancePolicy.js";
 import { applyPolicyToRows, loadPolicyDays } from "../../services/policy/policyDays.js";
 import { lateDaysCoveredByLeave } from "../../services/policy/lateSettlement.js";
+import { sandwichDaysBetween } from "../../services/policy/sandwichPolicy.js";
 
 /** Days from the policy start on, with the salary cost of lates per month; earlier days keep the older calculation. */
 async function exportUnderPolicy(policy, { userId, orgId, period, legacyFor, compOffBalance }) {
@@ -276,6 +277,12 @@ export async function calculateAttendanceSheetExportController(req, res) {
       ? { rows: await applyPolicyToRows(org_id, resolvedEmployeeId, attendanceRows, { from: period.fromDate, to: period.toDate }),
           ...(await exportUnderPolicy(policy, { userId: resolvedEmployeeId, orgId: org_id, period, legacyFor, compOffBalance })) }
       : legacyFor(period.toDate);
+    // days lost to the sandwich policy come off the payable days; the field is left out when there is no such policy
+    const sandwichDays = await sandwichDaysBetween(org_id, resolvedEmployeeId, period.fromDate, period.toDate);
+    if (sandwichDays !== null) {
+      calculated.sheet_report.sandwich_days = sandwichDays;
+      calculated.sheet_report.payable_days = Math.max(0, Math.round((calculated.sheet_report.payable_days - sandwichDays) * 100) / 100);
+    }
 
     return res.status(200).json({
       success: true,

@@ -13,6 +13,8 @@
 import { pool } from "../db/connect.js";
 import { getPolicy } from "../services/policy/attendancePolicy.js";
 import { loadPolicyDays } from "../services/policy/policyDays.js";
+import { getVersions, publicRules, sandwichSummary } from "../services/policy/sandwichPolicy.js";
+import { rulesOn } from "../services/policy/sandwichRules.js";
 
 const db = () => pool.promise();
 const NO_TIME = /^1900-01-01/;
@@ -238,6 +240,18 @@ function monthTotals(days) {
   });
 }
 
+/** Punches from the app or the website, in the shape of the machine punches. The place stands where the machine's name is. */
+async function appPunches(orgId, userId, from, to, limit = 2000) {
+  const [rows] = await db().query(
+    `SELECT id AS device_log_id, 'location_punches' AS source_table, DATE_FORMAT(punch_at, '%Y-%m-%d %H:%i:%s') AS punch_at,
+            DATE_FORMAT(punch_date, '%Y-%m-%d') AS punch_date, NULL AS essl_device_id, CONCAT(location_name, IF(platform = 'app', ' (app)', ' (website)')) AS device_name, action AS device_mode
+     FROM location_punches WHERE org_id = ? AND user_id = ? AND punch_date BETWEEN ? AND ? ORDER BY punch_at DESC LIMIT ?`,
+    [orgId, userId, from, to, limit],
+  ).catch((e) => { if (e.code === "ER_NO_SUCH_TABLE") return [[]]; throw e; });
+  return rows;
+}
+const newestFirst = (a, b) => String(b.punch_at).localeCompare(String(a.punch_at));
+
 async function requireIdentity(req, res) {
   const identity = await loadIdentity(req.subject_user_id, req.org_id);
   if (!identity) {
@@ -313,6 +327,7 @@ export const getEmployeeDashboard = async (req, res) => {
     const { from: policyFrom, days: policyDays } = await policyDaysSoFar(userId, orgId);
     const trendRows = policyFrom ? [...trend.filter((t) => t.ym < policyFrom.slice(0, 7)), ...monthTotals(policyDays)].slice(-6) : trend;
 
+    const sandwich = await sandwichSummary(orgId, userId, { year, month }, days);
     const today = days.find((d) => d.date === todayYmd()) || null;
     const [todayPunches] = await db().query(
       `SELECT DATE_FORMAT(p.punch_at, '%H:%i:%s') AS time, d.device_name
@@ -320,14 +335,16 @@ export const getEmployeeDashboard = async (req, res) => {
        WHERE UPPER(p.device_code) = UPPER(?) AND p.punch_date = CURDATE() ORDER BY p.punch_at`,
       [me.device_code || me.emp_code || ""],
     );
+    const fromApp = await appPunches(orgId, userId, "2000-01-01", todayYmd(), 8);
+    const todayFromApp = fromApp.filter((p) => p.punch_date === todayYmd()).map((p) => ({ time: p.punch_at.slice(11), device_name: p.device_name }));
 
     return res.json({
       success: true,
       data: {
         profile: me,
         shift,
-        today: today ? { ...today, punches: todayPunches } : null,
-        month: { year, month, summary: summarize(days.filter((d) => d.date <= todayYmd())), days },
+        today: today ? { ...today, punches: [...todayPunches, ...todayFromApp].sort((a, b) => a.time.localeCompare(b.time)) } : null,
+        month: { year, month, summary: summarize(days.filter((d) => d.date <= todayYmd())), days, sandwich },
         trend: trendRows.map((t) => ({
           ym: t.ym,
           present: Number(t.present) || 0,
@@ -340,7 +357,7 @@ export const getEmployeeDashboard = async (req, res) => {
         leaves,
         biometric: { enrolled: bio, device_code: me.device_code },
         holidays,
-        recent_punches: recentPunches,
+        recent_punches: [...recentPunches, ...fromApp.map(({ punch_at, essl_device_id, device_name }) => ({ punch_at, essl_device_id, device_name }))].sort(newestFirst).slice(0, 8),
         last_sync: devices?.[0]?.last_sync ?? null,
       },
     });
@@ -359,7 +376,7 @@ export const getEmployeeMonthAttendance = async (req, res) => {
     if (!me) return;
     const days = await loadMonthDays(req.subject_user_id, req.org_id, me.essl_employee_id, ym.year, ym.month);
     const past = days.filter((d) => d.date <= todayYmd());
-    return res.json({ success: true, data: { ...ym, summary: summarize(past), days } });
+    return res.json({ success: true, data: { ...ym, summary: summarize(past), days, sandwich: await sandwichSummary(req.org_id, req.subject_user_id, ym, days) } });
   } catch (err) {
     console.error("getEmployeeMonthAttendance:", err);
     return res.status(500).json({ message: "Failed to load attendance" });
@@ -443,7 +460,7 @@ export const getEmployeePunches = async (req, res) => {
       [code, from, to],
     );
     const [[sync]] = await db().query("SELECT MAX(synced_at) AS last_sync, DATE_FORMAT(MIN(punch_date), '%Y-%m-%d') AS first_date FROM essl_punches");
-    return res.json({ success: true, data: { from, to, device_code: code, punches: rows, last_sync: sync?.last_sync ?? null, available_from: sync?.first_date ?? null } });
+    return res.json({ success: true, data: { from, to, device_code: code, punches: [...rows, ...(await appPunches(req.org_id, req.subject_user_id, from, to))].sort(newestFirst), last_sync: sync?.last_sync ?? null, available_from: sync?.first_date ?? null } });
   } catch (err) {
     console.error("getEmployeePunches:", err);
     return res.status(500).json({ message: "Failed to load punches" });
@@ -485,7 +502,7 @@ export const getEmployeeRules = async (req, res) => {
         shift, essl_shifts: esslShifts, leave_types: leaveTypes, leave_year: leaveYear || null,
         holidays, status_codes: statuses, devices,
         checkout_after: String(process.env.BIOMETRIC_CHECKOUT_AFTER || "").trim() || null,
-        weekly_off_days: WEEKLY_OFF_LABELS, policy,
+        weekly_off_days: WEEKLY_OFF_LABELS, policy, sandwich: publicRules(rulesOn(await getVersions(orgId), todayYmd())),
       },
     });
   } catch (err) {

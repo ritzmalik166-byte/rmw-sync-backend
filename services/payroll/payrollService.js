@@ -9,6 +9,7 @@
  *   half day                 -> 0.5 day LOP (settings.half_day_lop)
  *   short leave              -> 0.25 day LOP (settings.short_leave_lop)
  *   every 3 lates            -> 1 day LOP (settings.lates_per_deduction / late_deduction_days)
+ *   sandwich days            -> LOP for weekly offs / holidays next to an unapproved absence (services/policy/sandwichRules)
  *   weekly off / holiday     -> paid
  *   before joining           -> not payable
  * Days marked `policy` were already judged by the company policy (services/policy), including approved regularization;
@@ -21,6 +22,8 @@ import { workingSql } from "../org/activity.js";
 import { pool } from "../../db/connect.js";
 import { loadIdentity, loadMonthDays } from "../../controllers/employee.portal.controller.js";
 import { autoSettle, lateDaysCoveredByLeave } from "../policy/lateSettlement.js";
+import { monthSandwiches } from "../policy/sandwichPolicy.js";
+import { addToPay } from "../policy/sandwichRules.js";
 import { DEFAULT_SETTINGS, computeSalary, normalizeSettings, pfLimits, previewStructure, splitGross, money2 } from "./payrollCalculator.js";
 
 const db = () => pool.promise();
@@ -451,6 +454,8 @@ export async function computePayslip(orgId, userId, year, month, settingsIn) {
   const code = String(employee.emp_code || "").toUpperCase();
   const exempt = Boolean(code) && settings.late_exempt_emp_codes.includes(code);
   const { days: dayRows, totals } = classifyDays(days, { leaves, regularized, joinDate, exempt, settings });
+  const found = await monthSandwiches(orgId, [userId], { year, month }, { days: new Map([[Number(userId), days]]) });
+  const sandwiches = found && addToPay(dayRows, totals, found.get(Number(userId)) ?? []);
 
   const lateLeaveDays = days.some((d) => d.policy) ? await lateDaysCoveredByLeave(orgId, userId, year, month, totals.late_deduction_days) : 0;
   totals.late_deduction_days -= lateLeaveDays;
@@ -476,6 +481,7 @@ export async function computePayslip(orgId, userId, year, month, settingsIn) {
     ),
     late_count: totals.late_count,
     late_deduction_days: money2(totals.late_deduction_days),
+    sandwich_days: money2(totals.sandwich_days),
     lop_days: lopDays,
     payable_days: payableDays,
     fixed_gross: calc.fixed.gross,
@@ -503,7 +509,7 @@ export async function computePayslip(orgId, userId, year, month, settingsIn) {
     employee,
     attendance: {
       join_date: joinDate, payroll_exception: exempt, has_records: hasRecords, short_leave_days: totals.short_leave_days,
-      offs_unpaid: totals.offs_unpaid, late_leave_days: lateLeaveDays, days: dayRows,
+      offs_unpaid: totals.offs_unpaid, late_leave_days: lateLeaveDays, sandwiches, days: dayRows,
     },
     calc: {
       structure: {
@@ -532,7 +538,7 @@ export async function computePayslip(orgId, userId, year, month, settingsIn) {
 
 const PAYSLIP_NUMERIC = [
   "present_days", "half_days", "absent_days", "paid_leave_days", "unpaid_leave_days", "weekly_off_days", "holiday_days",
-  "regularized_days", "late_deduction_days", "not_joined_days", "lop_days", "payable_days", "fixed_gross", "earned_basic",
+  "regularized_days", "late_deduction_days", "sandwich_days", "not_joined_days", "lop_days", "payable_days", "fixed_gross", "earned_basic",
   "earned_hra", "earned_conveyance", "earned_medical", "earned_special", "gross_earned", "lop_amount", "pf_wages", "employee_pf",
   "esi_employee", "professional_tax", "tds", "total_deductions", "net_pay", "eps_wages", "employer_eps", "employer_epf",
   "employer_edli", "employer_pf_admin", "employer_esi", "ctc_month",

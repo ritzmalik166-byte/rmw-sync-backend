@@ -1,6 +1,7 @@
 import db from "../db/connect.js";
 import { isEmployeeExists } from "../helper/employee_checker.js";
 import { applyPolicyToManageList, applyPolicyToRows } from "../services/policy/policyDays.js";
+import { addToManageList } from "../services/policy/sandwichPolicy.js";
 
 async function fetchEmployeeProfileRows(employee_id, org_id) {
   const [profileRows] = await db.promise().query(
@@ -484,11 +485,11 @@ export const get_all_users_with_attendance_history = async (req, res) => {
       selected_date_on_leave_employees: selectedDateOnLeave,
     };
 
-    const result = await applyPolicyToManageList(org_id, {
+    const result = await addToManageList(org_id, await applyPolicyToManageList(org_id, {
       selected_date: selectedDate,
       header_data: headerData,
       employees_attendance_data: employeesAttendanceData,
-    });
+    }));
     if (statusFilter) {
       result.employees_attendance_data = result.employees_attendance_data.filter(
         (row) => String(row.employee_attendance_status || "").trim().toLowerCase() === statusFilter,

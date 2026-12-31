@@ -194,13 +194,27 @@ async function insertAttendanceLog(connection, user_id, org_id, action_type, tim
   );
 }
 
+/** Punches of that day from the app or the website. Without them the machine would overwrite them, because it only knows its own. */
+async function withAppPunches(user_id, org_id, logs, conn) {
+  const machine = logs.map((punch) => formatPunchInIndia(punch)).filter(Boolean);
+  if (!machine.length) return logs;
+  const date = machine.map((p) => p.attendance_date).sort()[0];
+  const [rows] = await conn.query(
+    "SELECT DATE_FORMAT(punch_at, '%Y-%m-%d %H:%i:%s') AS at FROM location_punches WHERE user_id = ? AND org_id = ? AND punch_date = ? ORDER BY punch_at",
+    [user_id, org_id, date],
+  ).catch((e) => { if (e.code === "ER_NO_SUCH_TABLE") return [[]]; throw e; });
+  const known = new Set(machine.map((p) => p.datetime));
+  return [...logs, ...rows.map((r) => r.at).filter((at) => !known.has(at))];
+}
+
 export async function updateAttendanceFromPunches(
   user_id,
   org_id,
-  attendance_logs,
+  machine_logs,
   externalConnection = null,
 ) {
-  if (!attendance_logs?.length) return { skipped: true, reason: "no_punches" };
+  if (!machine_logs?.length) return { skipped: true, reason: "no_punches" };
+  const attendance_logs = await withAppPunches(user_id, org_id, machine_logs, externalConnection ?? pool.promise());
 
   const punches = attendance_logs
     .map((punch) => formatPunchInIndia(punch))

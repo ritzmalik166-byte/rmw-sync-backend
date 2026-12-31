@@ -11,16 +11,15 @@ import {
   updateAttendanceQueryCorrectionController,
 } from "../controllers/leave.management.controller.js";
 import {
-  addAttendanceLogController,
   getMyLeaveQueriesController,
   leaveQueryController,
-  markAttendanceController,
-  markCheckOutAttendanceController,
 } from "../controllers/attendance.controller.js";
+import { exportEmployeeInformation } from "../controllers/employee.export.controller.js";
 import user_feature_access_checker from "../middlewares/user_feature_access_checker.js";
 import employee_feature_checker from "../middlewares/employee_feature_checker.js";
 import req_sender_auth from "../middlewares/req_sender_auth.js";
 import user_membership_checker from "../middlewares/user_membership_checker.js";
+import { moved } from "./attendance.routes.js";
 const router = Router();
 
 // Get Employees Full Information ::
@@ -32,17 +31,20 @@ router.get(
   getMyAssignedLeaveBalancesController,
 );
 
+// Everything about the chosen employees except attendance, for Excel. Management only; salaries only for people with payroll access.
+router.post("/export-information", user_validation_middleware, req_sender_auth, user_membership_checker, employee_feature_checker("employee-management", "manage-employee", "read"), exportEmployeeInformation);
+
 // Update Image and Name Of Employee ::
 router.patch("/update-image-and-name-of-employee", user_validation_middleware, req_sender_auth, user_membership_checker, employee_feature_checker("employee-management", "manage-employee", "update"), updateImageAndNameOfEmployeeController);
 
 // Mark Attendance *Check In Of Employee ::
-router.post("/mark-attendance-check-in", user_validation_middleware, req_sender_auth, user_membership_checker, markAttendanceController);
+router.post("/mark-attendance-check-in", user_validation_middleware, req_sender_auth, user_membership_checker, moved);
 
 // Mark Attendance *Check Out Of Employee ::
-router.post("/mark-attendance-check-out", user_validation_middleware, req_sender_auth, user_membership_checker, markCheckOutAttendanceController);
+router.post("/mark-attendance-check-out", user_validation_middleware, req_sender_auth, user_membership_checker, moved);
 
 // ENTRY/EXIT log (e.g. stepped out briefly) for today's attendance row
-router.post("/add-attendance-log", user_validation_middleware, req_sender_auth, user_membership_checker, addAttendanceLogController);
+router.post("/add-attendance-log", user_validation_middleware, req_sender_auth, user_membership_checker, moved);
 
 // Get Attendance History Of Employee ::
 

@@ -16,6 +16,7 @@ import {
 } from "../services/biometric/fetchLivePunches.js";
 import { fetchBiometricManageAttendance } from "../services/biometric/fetchBiometricManageAttendance.js";
 import { applyPolicyToManageList } from "../services/policy/policyDays.js";
+import { addToManageList } from "../services/policy/sandwichPolicy.js";
 import { fetchMysqlManageAttendance } from "../services/biometric/fetchMysqlManageAttendance.js";
 import {
   fetchMysqlLivePunches,
@@ -702,7 +703,7 @@ export const getBiometricManageAttendanceController = async (req, res) => {
     const statusFilter = String(req.query.status || "").trim().toLowerCase();
 
     const useMysql = shouldUseMysqlForManageAttendance();
-    const result = await applyPolicyToManageList(orgId, await markWorking(orgId, useMysql
+    const result = await addToManageList(orgId, await applyPolicyToManageList(orgId, await markWorking(orgId, useMysql
       ? await fetchMysqlManageAttendance(
           orgId,
           selectedDate,
@@ -714,7 +715,7 @@ export const getBiometricManageAttendanceController = async (req, res) => {
           selectedDate,
           selectedMonth,
           selectedYear,
-        )));
+        ))));
 
     let employees = result.employees_attendance_data;
     if (statusFilter) {
@@ -745,12 +746,12 @@ export const getBiometricManageAttendanceController = async (req, res) => {
           : new Date().toISOString().slice(0, 10);
         const [selectedYear, selectedMonth] = selectedDate.split("-").map(Number);
         const statusFilter = String(req.query.status || "").trim().toLowerCase();
-        const result = await applyPolicyToManageList(orgId, await markWorking(orgId, await fetchMysqlManageAttendance(
+        const result = await addToManageList(orgId, await applyPolicyToManageList(orgId, await markWorking(orgId, await fetchMysqlManageAttendance(
           orgId,
           selectedDate,
           selectedMonth,
           selectedYear,
-        )));
+        ))));
         let employees = result.employees_attendance_data;
         if (statusFilter) {
           employees = employees.filter(
